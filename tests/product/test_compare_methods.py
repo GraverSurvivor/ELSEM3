@@ -59,7 +59,7 @@ def test_a_method_that_cannot_be_built_layer_by_layer_is_refused_for_a_big_model
 def test_the_repair_takes_hqq_rtn_and_gptq_and_says_why_not_for_the_rest():
     assert repair_refusal("hqq", 3) == repair_refusal("rtn", 4) == repair_refusal("gptq", 3) == ""
     assert parse_methods("gptq:3,gptq:4") == [("gptq", 3), ("gptq", 4)]
-    assert "restores parts only to plain 16-bit" in repair_refusal("bnb_nf4", 4)
+    assert repair_refusal("bnb_nf4", 4) == "" and "compared but not repaired" in repair_refusal("bnb_int8", 8)
     assert "compresses to 4-bit" in repair_refusal("bnb_nf4", 3)
     assert "can't use HQQ 2-bit yet" in repair_refusal("hqq", 2)
 
@@ -281,10 +281,11 @@ def test_the_chart_has_one_point_per_finished_method_and_a_text_alternative(repo
 
 def test_only_repairable_methods_are_offered_for_repair(report):
     labels = [label for label, _ in repair_choices(report)]
-    assert labels == ["GPTQ 4-bit", "HQQ 4-bit", "GPTQ 3-bit", "RTN 4-bit", "HQQ 3-bit", "RTN 3-bit"]
+    assert labels == ["GPTQ 4-bit", "HQQ 4-bit", "bitsandbytes NF4 4-bit", "GPTQ 3-bit", "RTN 4-bit", "HQQ 3-bit",
+                      "RTN 3-bit"]
     assert method_of_id(report, "rtn-4") == ("rtn", 4) and method_of_id(report, "HQQ 3-bit") == ("hqq", 3)
-    with pytest.raises(ValueError, match="restores parts only to plain 16-bit"):
-        method_of_id(report, "bnb_nf4-4")
+    with pytest.raises(ValueError, match="compared but not repaired"):
+        method_of_id(report, "bnb_int8-8")
     with pytest.raises(ValueError, match="Pick one of the compared methods"):
         method_of_id(report, "awq-4")
 

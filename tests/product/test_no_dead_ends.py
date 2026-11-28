@@ -120,6 +120,26 @@ def test_a_model_that_overflows_fp16_is_run_again_in_bf16_everywhere(tmp_path, v
     assert all(dtype == "bf16" for _, _, dtype in after)
 
 
+def test_a_kept_nf4_repair_is_plain_16_bit_inside_the_budget(tmp_path):
+    class Nf4(Backend):
+        restore_bits = (16,)
+
+        def load_compressed(self, model_id):
+            self.base_nbits = 4  # as TorchBackend is built, from the config
+            return super().load_compressed(model_id)
+
+    backend = Nf4(fixes((Q[0],), (Q[1],)))
+    report, out = repair(tmp_path, backend, method="bnb_nf4", max_restore=0.15)
+    assert report["outcome"] == "repaired" and report["base_nbits"] == 4 and report["kept"]
+    assert report["kept_bits"] == {path: 16 for path in report["kept"]}
+    added = sum(ADAPTER.params(path) * (16.0 - 4.5) / 8 for path in report["kept"])  # real cost per weight
+    assert added <= report["restore_budget_bytes"]
+    patch = json.loads((out / "patch.json").read_text())
+    assert patch["nbits"] == 16 and "module_bits" not in patch
+    assert patch["base"]["method"] == "bnb_nf4" and patch["base"]["nbits"] == 4
+    assert ("compressed", 4, "fp16") in backend.loads and ("compressed", 3, "fp16") not in backend.loads
+
+
 class Calibrating(Backend):
     """Overflows at fp16 while compressing, as GPTQ's calibration can."""
 

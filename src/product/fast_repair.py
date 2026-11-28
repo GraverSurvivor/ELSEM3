@@ -119,7 +119,7 @@ class FastRepairConfig:
     study: int = 0          # v2: also measure this many random parts question by question (compare_objectives)
     resume: bool = False    # v2: reuse the answers (and first look) a stopped run in the same folder saved
     max_restore: float = 0.10  # ...but never more than this share of the model's weights
-    method: str = "hqq"     # how the model is compressed: "hqq", "rtn" or "gptq" (compare_methods says why others can't repair)
+    method: str = "hqq"     # how the model is compressed: "hqq", "rtn", "gptq" or "bnb_nf4" (v2 only)
     # (0 = no limit: only the tests and the pinned v1 comparison; the command line and the app refuse it)
 
     def __post_init__(self):
@@ -149,6 +149,12 @@ class FastRepairConfig:
             reason = repair_refusal(self.method, bits)
             if reason:
                 raise ValueError(reason)
+            method = get_method(self.method)
+            if method.restores_on_load:  # bitsandbytes: one base width, and restored parts are plain 16-bit
+                if self.pipeline != "v2":
+                    raise ValueError(f"A {method.label} model is repaired by version 2 only (version 1 restores parts "
+                                     "to 8-bit): add --pipeline v2")
+                self.base_nbits, self.nbits = bits, max(method.restore_bits)
         self.out = Path(self.out)
 
 
@@ -1239,7 +1245,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-until-fair", action="store_true",
                         help="keep only the scan's parts; don't restore more until the model is as fair as the original")
     parser.add_argument("--method", default="hqq",
-                        help="how to compress: hqq (the project's method), rtn (plain rounding) or gptq; "
+                        help="how to compress: hqq (the project's method), rtn (plain rounding), gptq or bnb_nf4 (with --pipeline v2); "
                              "python -m src.product.compare_methods ranks them")
     parser.add_argument("--base-nbits", choices=("auto", "3", "4"), default="auto",
                         help="compress to 3 or 4 bits; auto = 3, or 4 if 3-bit wrecks the model")

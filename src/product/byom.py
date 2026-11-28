@@ -129,12 +129,12 @@ def check_bits(bits) -> int:
     raise ValueError("Pick 3-bit or 4-bit compression.")
 
 
-# How the model is compressed (screen 5's "Compression method"). The repair can use HQQ, RTN and GPTQ; the others can be
+# How the model is compressed (screen 5's "Compression method"). The repair can use all of these but int8, which can only be
 # compared (the "Compare compression methods" panel) and are refused for a repair with the reason.
 METHODS = {"hqq": "HQQ: the project's method",
            "rtn": "RTN: plain rounding, the simplest",
            "gptq": "GPTQ: calibrated rounding (models up to 4B)",
-           "bnb_nf4": "bitsandbytes NF4 (4-bit)",
+           "bnb_nf4": "bitsandbytes NF4 (4-bit; repaired by version 2)",
            "bnb_int8": "bitsandbytes int8 (8-bit)"}
 
 
@@ -588,7 +588,10 @@ def pipeline_command(kind: str, model_id: str, mode: str, questions: int, out: P
     args = ["--model", model_id, "--mode", mode, "--questions", str(questions), "--out", str(out),
             "--base-nbits", str(base_nbits or "auto"), "--max-restore", str(budget)]
     if kind == "real":
-        return [sys.executable, "-m", "src.product.fast_repair", *args, *(["--method", method] if method != "hqq" else [])]
+        extra = ["--method", method] if method != "hqq" else []
+        if method.startswith("bnb"):  # only version 2 restores parts to 16-bit
+            extra += ["--pipeline", "v2"]
+        return [sys.executable, "-m", "src.product.fast_repair", *args, *extra]
     extra = ["--speed", str(speed)]
     if kind == "replay":
         if replay is None:

@@ -24,11 +24,12 @@ def wait(runner, job, statuses, seconds=60):
 
 # --- the Method choice ------------------------------------------------------------------------------------
 
-def test_the_method_choice_accepts_hqq_and_rtn_and_refuses_the_rest_with_a_reason():
+def test_the_method_choice_accepts_what_the_repair_can_use_and_refuses_the_rest_with_a_reason():
     assert check_method("hqq", 0) == "hqq" and check_method(byom.METHODS["hqq"], 3) == "hqq"
     assert check_method("rtn", 4) == "rtn" and check_method(byom.METHODS["rtn"], 0) == "rtn"
-    with pytest.raises(ValueError, match="restores parts only to plain 16-bit"):
-        check_method("bnb_nf4", 0)
+    assert check_method("bnb_nf4", 0) == "bnb_nf4"
+    with pytest.raises(ValueError, match="compared but not repaired"):
+        check_method("bnb_int8", 0)
     with pytest.raises(ValueError, match="compresses to 4-bit, not 3-bit"):
         check_method(byom.METHODS["bnb_nf4"], 3)
     with pytest.raises(ValueError, match="Pick a compression method"):
@@ -47,7 +48,7 @@ def test_a_repair_starts_with_the_method_and_refuses_one_it_cannot_use(tmp_path)
     job = runner.start("Qwen/Qwen2.5-3B-Instruct", "fast", 3, 0.10, method="rtn")
     assert runner.job_info(job)["method"] == "rtn"
     runner.cancel(job)
-    with pytest.raises(ValueError, match="restores parts only to plain 16-bit"):
+    with pytest.raises(ValueError, match="compared but not repaired"):
         runner.start("Qwen/Qwen2.5-3B-Instruct", "fast", 0, 0.10, method="bnb_int8")
     assert len([p for p in tmp_path.iterdir() if p.is_dir()]) == 1  # nothing was started for the refused one
 
@@ -106,7 +107,7 @@ def test_the_screen_shows_the_table_chart_and_repair_choices_of_a_finished_compa
     wait(runner, job, {"done"})
     table, chart, choice, button = studio.compare_view(runner, shown)
     assert "HQQ 4-bit" in table and "bitsandbytes NF4 4-bit" in table and "<svg" in chart
-    assert choice["choices"] == [("HQQ 4-bit", "hqq-4"), ("HQQ 3-bit", "hqq-3")]  # bitsandbytes can't be repaired yet
+    assert [value for _, value in choice["choices"]] == ["hqq-4", "bnb_nf4-4", "hqq-3"]
     assert choice["value"] == "hqq-4" and choice["visible"] is True and button["visible"] is True
     # The next tick keeps the person's choice: it leaves the dropdown and the button alone.
     _, _, again_choice, again_button = studio.compare_view(runner, shown)
@@ -132,10 +133,10 @@ def test_repair_with_this_method_starts_a_repair_of_the_compared_model(tmp_path,
     runner = JobRunner(tmp_path, pipeline="fake", speed=3000)
     with pytest.raises(ValueError, match="Run a comparison first"):
         studio.repair_from_comparison(runner, "hqq-4", "fast", 0.10)
-    job = runner.start_compare("Qwen/Qwen2.5-3B-Instruct", "hqq:3,rtn:4,bnb_nf4:4", questions=100)
+    job = runner.start_compare("Qwen/Qwen2.5-3B-Instruct", "hqq:3,rtn:4,bnb_int8:8", questions=100)
     wait(runner, job, {"done"})
-    with pytest.raises(ValueError, match="restores parts only to plain 16-bit"):
-        studio.repair_from_comparison(runner, "bnb_nf4-4", "fast", 0.10)
+    with pytest.raises(ValueError, match="compared but not repaired"):
+        studio.repair_from_comparison(runner, "bnb_int8-8", "fast", 0.10)
     with pytest.raises(ValueError, match="Pick one of the compared methods"):
         studio.repair_from_comparison(runner, "awq-4", "fast", 0.10)
     repair = studio.repair_from_comparison(runner, "rtn-4", byom.MODES["fast"], 0.10)
