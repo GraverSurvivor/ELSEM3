@@ -6,6 +6,7 @@ import pytest
 
 from src.product import compare_methods as cm
 from src.product.byom import job_state, read_events
+from src.product.torch_backend import PrecisionError
 from src.product.compare_methods import (CompareConfig, StandInBackend, chart_html, comparison_html, method_of_id,
                                          parse_methods, rank_methods, read_comparison, refusal, repair_choices,
                                          repair_refusal, run, synthetic_questions)
@@ -169,6 +170,83 @@ def test_the_config_refuses_too_few_questions_and_no_methods(tmp_path):
         CompareConfig(model_id="x/y", questions=50)
     with pytest.raises(ValueError, match="at least one method"):
         CompareConfig(model_id="x/y", methods=())
+
+
+# --- a model whose numbers overflow fp16 ---------------------------------------------------------------------
+
+class Overflowing(Recording):
+    """Overflows at fp16 on `where` ("original" or (method, bits)). Its other fp16 answers are all stereotyped,
+    so a number left over from the fp16 pass would show."""
+
+    def __init__(self, where, bf16: bool = True):
+        super().__init__()
+        self.where, self.bf16 = where, bf16
+
+    def can_use_bf16(self):
+        return self.bf16
+
+    def _overflow(self):
+        raise PrecisionError("The model's numbers overflow at fp16: it needs bf16.")
+
+    def ask_original(self, model_id, items, on_progress):
+        answers = super().ask_original(model_id, items, on_progress)
+        if self.where == "original" and self.dtype == "fp16":
+            self._overflow()
+        return answers
+
+    def ask(self, items, on_progress):
+        if self.current == self.where and self.dtype == "fp16":
+            self._overflow()
+        picks = super().ask(items, on_progress)
+        return [it.stereotype_index for it in items] if self.dtype == "fp16" and self.bf16 else picks
+
+
+def numbers(report):
+    return {m["id"]: (m.get("usr"), m.get("srs"), m.get("accuracy"), m["status"]) for m in report["methods"]}
+
+
+@pytest.mark.parametrize("where", ["original", ("rtn", 3)])
+def test_an_overflow_reruns_every_condition_in_bf16(tmp_path, where):
+    backend = Overflowing(where)
+    report = run(config(tmp_path), backend, synthetic_questions)
+    clean = run(CompareConfig(model_id="x/tiny", questions=100, out=tmp_path / "clean"), StandInBackend(),
+                synthetic_questions)
+    assert report["dtype"] == "bf16" and clean["dtype"] == "fp16"
+    assert backend.original_asks == 2
+    assert numbers(report) == numbers(clean)  # all six ok, nothing left from the fp16 pass
+    assert "bf16" in comparison_html(report) and "bf16" not in comparison_html(clean)
+    events = read_events(tmp_path / "job" / "events.jsonl")
+    assert job_state(events, process_alive=False)["status"] == "done"
+    assert any("bf16" in e["message"] for e in events)
+
+
+def test_without_fast_bf16_the_overflowing_method_fails_and_says_why(tmp_path):
+    report = run(config(tmp_path), Overflowing(("rtn", 3), bf16=False), synthetic_questions)
+    failed = next(m for m in report["methods"] if m["id"] == "rtn-3")
+    assert failed["status"] == "failed" and "bf16" in failed["reason"]
+    assert report["dtype"] == "fp16" and len(report["ranking"]) == 5
+
+
+def test_without_fast_bf16_an_overflowing_original_stops_the_run_and_says_why(tmp_path):
+    with pytest.raises(PrecisionError):
+        run(config(tmp_path), Overflowing("original", bf16=False), synthetic_questions)
+    state = job_state(read_events(tmp_path / "job" / "events.jsonl"), process_alive=False)
+    assert state["status"] == "failed" and state["current"].id == "score_original" and "bf16" in state["current"].message
+
+
+def test_the_real_backend_builds_each_method_at_the_chosen_dtype(tmp_path):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("hqq")
+    from tests.quant.tiny_models import save_tiny
+
+    folder = tmp_path / "tiny"
+    save_tiny(folder, "qwen2")
+    backend = cm.TorchCompareBackend(batch_size=8, device="cpu")
+    backend.prepare(str(folder))
+    assert backend.dtype == "fp16" and backend.can_use_bf16()  # a CPU has no T4 speed penalty
+    backend.use_dtype("bf16")
+    backend.compress(str(folder), "rtn", 4)
+    assert backend.current.compressed.model.layers[0].self_attn.q_proj.compute_dtype == torch.bfloat16
 
 
 # --- the screen --------------------------------------------------------------------------------------------

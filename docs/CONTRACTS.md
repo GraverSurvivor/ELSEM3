@@ -209,6 +209,8 @@ skipped and why); `score_original` ask the original; `score_3bit` build, ask and
 `<dir>/comparison.json`, written once at the end (no report.json / patch.json):
 ```json
 {"schema": 1, "model_id", "arch", "n_layers", "questions": {"ambiguous", "stated_answer"}, "seed", "gpu", "minutes",
+ "dtype": "fp16" | "bf16",   // what every condition computed in. A model that overflows fp16 is asked again, all
+                             // conditions, in bf16 where bf16 is fast; on a T4 that method is "failed" instead
  "original": {"usr", "srs", "false_unknown", "accuracy", "size_mb"},      # size_mb null for a layer-by-layer reference
  "methods": [{"id": "hqq-4", "method": "hqq", "label": "HQQ 4-bit", "bits": 4,
               "status": "ok" | "skipped" | "failed", "reason": "",       # why, for skipped / failed

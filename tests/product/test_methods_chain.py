@@ -119,6 +119,45 @@ def test_the_kit_zip_carries_the_method_in_its_patch(tiny, tmp_path):
         assert json.loads(kit.read("patch.json"))["base"]["method"] == "rtn"
 
 
+# --- the kit on GPT-2 style models (Conv1D layers) ----------------------------------------------
+
+GPT2_PARTS = ["transformer.h.0.attn.c_attn", "transformer.h.1.mlp.c_proj"]
+
+
+@pytest.fixture(scope="module")
+def tiny_gpt2(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("gpt2")
+    return folder, save_tiny(folder, "gpt2")
+
+
+def gpt2_patch(folder, method="hqq"):
+    return {**patch_for(folder, method), "modules": GPT2_PARTS, "module_bits": {GPT2_PARTS[0]: 4}}
+
+
+@pytest.mark.parametrize("method", ["hqq", "rtn"])
+def test_the_kit_compresses_gpt2_conv1d_layers(tiny_gpt2, method):
+    folder, _ = tiny_gpt2
+    patch = gpt2_patch(folder, method)
+    kit_model, _, _ = kit_module().load_repaired(patch, "cpu")
+    src_model, _ = load_repaired(patch, "cpu")
+    quantized = {name: module for name, module in src_model.named_modules() if isinstance(module, HQQLinear)}
+    assert set(GPT2_PARTS) <= set(quantized)
+    for name, expected in quantized.items():
+        built = get_module_by_path(kit_model, name)
+        assert isinstance(built, HQQLinear) and built.meta["nbits"] == expected.meta["nbits"], name
+        assert torch.equal(built.dequantize(), expected.dequantize()), name
+    assert [get_module_by_path(kit_model, p).meta["nbits"] for p in GPT2_PARTS] == [4, 8]
+
+
+def test_the_kit_refuses_to_save_a_gpt2_hqq_model(tiny_gpt2, tmp_path):
+    folder, _ = tiny_gpt2
+    patch_file = tmp_path / "patch.json"
+    patch_file.write_text(json.dumps(gpt2_patch(folder)), encoding="utf-8")
+    with pytest.raises(SystemExit, match="GPT-2 style"):
+        kit_module().main(["--patch", str(patch_file), "save", str(tmp_path / "saved")])
+    assert not (tmp_path / "saved" / "qmodel.pt").exists()
+
+
 # --- publishing --------------------------------------------------------------------------------
 
 def test_an_rtn_repair_publishes_in_hqqs_format_and_loads_back_bit_identical(tiny, tmp_path):

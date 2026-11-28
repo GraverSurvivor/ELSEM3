@@ -65,21 +65,46 @@ def linearize_conv1d(model) -> int:
     return replaced
 
 
+def packable(weight, group_size: int) -> bool:
+    """Can HQQ pack this weight? It needs the weight count to divide by the group size."""
+    return not group_size or weight.numel() % group_size == 0
+
+
+def unquantizable(model, group_size: int = DEFAULT_GROUP_SIZE) -> list[str]:
+    """The linear layers (except the output head) HQQ can't pack: they stay 16-bit."""
+    import torch.nn as nn
+
+    return [name for name, module in model.named_modules()
+            if isinstance(module, nn.Linear) and not name.endswith("lm_head")
+            and not packable(module.weight, group_size)]
+
+
 def quantize_in_place(model, nbits: int = DEFAULT_NBITS, group_size: int = DEFAULT_GROUP_SIZE,
-                      compute_dtype=None, device: str = "cuda", optimize: bool = True) -> None:
-    """HQQ-quantizes every linear layer of `model` except the output head, on `device`.
+                      compute_dtype=None, device: str = "cuda", optimize: bool = True) -> list[str]:
+    """HQQ-quantizes every linear layer of `model` except the output head, on `device`. Layers whose weight
+    count doesn't divide by `group_size` can't be packed: they stay as they are, and their paths are returned.
 
     HQQ's own placement assumes Llama-style `model.layers`; any other layout (`transformer.h`,
     `gpt_neox.layers`, ...) gets an explicit placement of every module on the one device, which is
     the same thing HQQ does for the standard layout. Phi-3.5 and other `model.layers` models take
     exactly the path they always did."""
+    import torch.nn as nn
     from hqq.models.base import get_all_children_from_model
 
     linearize_conv1d(model)
+    kept = {path: model.get_submodule(path) for path in unquantizable(model, group_size)}
+    for path in kept:  # out of the way while HQQ walks the model, back afterwards
+        parent, _, child = path.rpartition(".")
+        setattr(model.get_submodule(parent) if parent else model, child, nn.Identity())
     quant_config = build_quant_config(nbits=nbits, group_size=group_size, optimize=optimize)
     standard = hasattr(getattr(model, "model", None), "layers") or hasattr(model, "layers")
     placement = device if standard else {node: device for node in get_all_children_from_model(model, [])}
     AutoHQQHFModel.quantize_model(model, quant_config=quant_config, compute_dtype=compute_dtype, device=placement)
+    for path, linear in kept.items():
+        parent, _, child = path.rpartition(".")
+        setattr(model.get_submodule(parent) if parent else model, child,
+                linear.to(device=device, dtype=compute_dtype).requires_grad_(False))
+    return list(kept)
 
 
 def load_hqq_3bit_model(

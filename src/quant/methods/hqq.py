@@ -59,8 +59,10 @@ class HQQMethod:
             raise ValueError(f"{self.label} restores parts at {list(self.restore_bits)} bits, not {nbits}.")
         from hqq.core.quantize import HQQLinear
 
-        from src.quant.hqq_quantizer import build_quant_config
+        from src.quant.hqq_quantizer import build_quant_config, packable
 
+        if not packable(linear.weight, self.group_size):  # it was never compressed: restoring is 16-bit
+            return linear.to(device=device, dtype=dtype).requires_grad_(False)
         quant_config = build_quant_config(nbits=nbits, group_size=self.group_size, optimize=self.optimize)
         return HQQLinear(linear, quant_config=quant_config, compute_dtype=dtype, device=device)
 
@@ -76,4 +78,7 @@ class HQQMethod:
                 type(module).__name__ == "Conv1D" for module in model.modules()):
             return ("This model's layers are GPT-2 style, which HQQ's loader can't rebuild, so it can't be "
                     "published as a ready model. Use it now (the API) or download the repair kit instead.")
+        if any(type(module) is nn.Linear and not name.endswith("lm_head") for name, module in model.named_modules()):
+            return (f"Some of this model's layers stayed 16-bit (their shape doesn't divide by {self.group_size}), and "
+                    "HQQ's loader can't rebuild such a model. Use it now (the API) or download the repair kit instead.")
         return ""

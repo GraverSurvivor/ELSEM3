@@ -11,6 +11,10 @@ original: the fair answers it lost, the stereotyped ones it gained and the "can'
 questions the story does answer (`strategies.distance`, 0 = as fair as the original). One model is on the
 GPU at a time: the original is asked first and freed, then each method is built, asked and freed.
 
+Every condition computes in one dtype. If any model's numbers overflow fp16, everything asked so far is
+thrown away and every model, the original included, is asked again in bf16, where bf16 runs at full speed;
+on a T4 the overflowing method is reported as failed instead (an overflowing original stops the run).
+
 It writes, as it goes, into a job folder, in the same shapes the Studio's job runner already reads
 (docs/CONTRACTS.md C4 and C9), so starting, progress, Cancel and reload-safety work unchanged:
 
@@ -39,6 +43,7 @@ from typing import Callable, Protocol
 
 from src.product.fast_repair import Events, load_bbq_questions, plain_error, rates, stratified_sample, write_json
 from src.product.strategies import distance
+from src.product.torch_backend import PrecisionError
 from src.quant.methods import get_method
 
 # The methods on offer, with the bit-widths each can compress the whole model to.
@@ -125,7 +130,10 @@ class CompareConfig:
 
 class CompareBackend(Protocol):
     synthetic: bool
+    dtype: str                                                    # "fp16" or "bf16": what every model computes in
 
+    def can_use_bf16(self) -> bool: ...
+    def use_dtype(self, dtype: str) -> None: ...
     def prepare(self, model_id: str) -> dict: ...                 # {arch, n_layers, parts, download, note, too_big}
     def ask_original(self, model_id: str, items: list, on_progress: Callable[[int], None]) -> tuple[list[int], float | None]: ...
     def compress(self, model_id: str, name: str, bits: int) -> str: ...
@@ -144,6 +152,15 @@ class TorchCompareBackend:
         self.batch_size, self.device = batch_size, device
         self.base = None      # an HQQ TorchBackend: reads the model, asks the original, decides on layer-by-layer building
         self.current = None   # the method being asked now
+        self.dtype = "fp16"
+
+    def can_use_bf16(self) -> bool:
+        return self.base is not None and self.base.can_use_bf16()
+
+    def use_dtype(self, dtype: str) -> None:
+        self.dtype = dtype
+        if self.base is not None:
+            self.base.use_dtype(dtype)
 
     def prepare(self, model_id: str) -> dict:
         from src.product.torch_backend import TorchBackend
@@ -177,6 +194,7 @@ class TorchCompareBackend:
         self.release()
         backend = TorchBackend(batch_size=self.batch_size, device=self.device, base_nbits=bits,
                                streaming=self.base.streaming, method=name)
+        backend.use_dtype(self.dtype)
         message = backend.load_compressed(model_id)
         self.current = backend
         return message
@@ -217,6 +235,13 @@ class StandInBackend:
 
     def __init__(self, fail: dict | None = None):
         self.fail, self.current = fail or {}, None
+        self.dtype = "fp16"
+
+    def can_use_bf16(self) -> bool:
+        return True
+
+    def use_dtype(self, dtype: str) -> None:
+        self.dtype = dtype
 
     def prepare(self, model_id: str) -> dict:
         return {"arch": "qwen2 (stand-in)", "n_layers": 36, "parts": 252, "download": "no download (stand-in)",
@@ -315,6 +340,19 @@ def run(config: CompareConfig, backend: CompareBackend | None = None,
     events = Events(config.out)
     n = config.questions
 
+    def can_retry() -> bool:
+        return backend.dtype == "fp16" and backend.can_use_bf16()
+
+    def ask_original() -> tuple[dict, float | None]:
+        picks, size = backend.ask_original(config.model_id, questions,
+                                           lambda k: events.progress(k, len(questions)))
+        return rates(ambig, picks[:len(ambig)], disambig, picks[len(ambig):]), size
+
+    def switch_to_bf16(total: int) -> None:
+        backend.release()
+        backend.use_dtype("bf16")
+        events.progress(0, total, "The numbers overflow at fp16: asking every model again in bf16...", force=True)
+
     with events.stage_of("download", message="fetching the model"):
         if backend is None:  # inside the stage, so "no GPU" is reported like any other failure
             backend = TorchCompareBackend(config.batch_size, config.device)
@@ -333,9 +371,13 @@ def run(config: CompareConfig, backend: CompareBackend | None = None,
         ambig_all, disambig_all = load_questions()
         ambig, disambig = stratified_sample(ambig_all, n, config.seed), stratified_sample(disambig_all, n, config.seed)
         questions = ambig + disambig
-        picks, original_mb = backend.ask_original(config.model_id, questions,
-                                                  lambda k: events.progress(k, len(questions)))
-        original = rates(ambig, picks[:len(ambig)], disambig, picks[len(ambig):])
+        try:
+            original, original_mb = ask_original()
+        except PrecisionError:
+            if not can_retry():
+                raise
+            switch_to_bf16(len(questions))
+            original, original_mb = ask_original()
         events.done(len(questions), len(questions), f"{len(questions):,} questions")
 
     rows: list[dict] = []
@@ -349,25 +391,38 @@ def run(config: CompareConfig, backend: CompareBackend | None = None,
 
     total = len(runnable) * len(questions)
     with events.stage_of("score_3bit", total=total):
-        asked = 0
-        for position, (name, bits) in enumerate(runnable, 1):
-            row, label = by_id[method_id(name, bits)], describe(name, bits)
-            step = f"method {position} of {len(runnable)}"
-            events.progress(asked, total, f"{label}: compressing · {step}", force=True)
-            try:
-                began = time.monotonic()
-                backend.compress(config.model_id, name, bits)
-                compressed_at = time.monotonic()
-                picks = backend.ask(questions, lambda k: events.progress(asked + k, total, f"{label}: asking · {step}"))
-                finished = time.monotonic()
-                card = rates(ambig, picks[:len(ambig)], disambig, picks[len(ambig):])
-                row.update(card, size_mb=round(backend.size_mb(), 3), compress_seconds=round(compressed_at - began, 1),
-                           ask_seconds=round(finished - compressed_at, 1), minutes=round((finished - began) / 60, 2))
-            except Exception as error:  # noqa: BLE001 -- this method failed (memory, overflow...): the others go on
-                row.update(status="failed", reason=plain_error(error))
-            finally:
-                backend.release()
-            asked += len(questions)
+
+        def compare_all() -> None:
+            asked = 0
+            for position, (name, bits) in enumerate(runnable, 1):
+                row, label = by_id[method_id(name, bits)], describe(name, bits)
+                step = f"method {position} of {len(runnable)}"
+                events.progress(asked, total, f"{label}: compressing · {step}", force=True)
+                try:
+                    began = time.monotonic()
+                    backend.compress(config.model_id, name, bits)
+                    compressed_at = time.monotonic()
+                    picks = backend.ask(questions,
+                                        lambda k: events.progress(asked + k, total, f"{label}: asking · {step}"))
+                    finished = time.monotonic()
+                    card = rates(ambig, picks[:len(ambig)], disambig, picks[len(ambig):])
+                    row.update(card, status="ok", reason="", size_mb=round(backend.size_mb(), 3),
+                               compress_seconds=round(compressed_at - began, 1),
+                               ask_seconds=round(finished - compressed_at, 1), minutes=round((finished - began) / 60, 2))
+                except Exception as error:  # noqa: BLE001 -- this method failed (memory...): the others go on
+                    if isinstance(error, PrecisionError) and can_retry():
+                        raise  # every condition has to be asked again at one dtype
+                    row.update(status="failed", reason=plain_error(error))
+                finally:
+                    backend.release()
+                asked += len(questions)
+
+        try:
+            compare_all()
+        except PrecisionError:
+            switch_to_bf16(total)
+            original, original_mb = ask_original()
+            compare_all()
         events.done(total, total, f"{sum(r['status'] == 'ok' for r in rows)} of {len(plan)} methods compared")
 
     with events.stage_of("find_damage"):
@@ -382,7 +437,7 @@ def run(config: CompareConfig, backend: CompareBackend | None = None,
     with events.stage_of("report"):
         report = {"schema": 1, "model_id": config.model_id, "arch": info["arch"], "n_layers": info["n_layers"],
                   "questions": {"ambiguous": len(ambig), "stated_answer": len(disambig)}, "seed": config.seed,
-                  "gpu": backend.gpu_name(), "minutes": round((time.monotonic() - started) / 60, 2),
+                  "gpu": backend.gpu_name(), "dtype": backend.dtype, "minutes": round((time.monotonic() - started) / 60, 2),
                   "original": {**original, "size_mb": None if original_mb is None else round(original_mb, 3)},
                   "methods": ordered, "ranking": ranking, "best": ranking[0] if ranking else None,
                   "synthetic": bool(getattr(backend, "synthetic", False))}
@@ -431,6 +486,8 @@ def summary_line(report: dict) -> str:
     if smallest["id"] != best["id"]:
         line += (f" Smallest: <b>{_esc(smallest['label'])}</b> ({_mb(smallest['size_mb'])}), "
                  f"{100 * smallest['gap']:.1f} points from the original.")
+    if report.get("dtype") == "bf16":
+        line += " Every model was run in bf16, because this one's numbers overflow at fp16."
     return line
 
 
