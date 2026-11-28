@@ -20,7 +20,7 @@ from src.product.repair_kit import build_kit, readme  # noqa: E402
 from src.quant.module_swap import get_module_by_path  # noqa: E402
 from src.quant.repaired import load_repaired  # noqa: E402
 from tests.product.test_hub_publish import TOKEN, FakeHub  # noqa: E402
-from tests.quant.tiny_models import needs_bnb, save_tiny  # noqa: E402
+from tests.quant.tiny_models import needs_bnb, offline_calibration, save_tiny  # noqa: E402, F401
 
 KIT = Path("src/product/kit_files/fairgate.py")
 PARTS = ["model.layers.0.self_attn.q_proj", "model.layers.1.mlp.down_proj"]
@@ -292,3 +292,119 @@ def test_the_backend_compresses_with_bitsandbytes_and_restores_a_part_to_16_bit(
     assert type(part) is nn.Linear and backend.memory_mb() > 0
     backend.registry.revert_all()
     assert type(backend.compressed.model.layers[0].self_attn.q_proj).__name__ == "Linear4bit"
+
+
+# --- GPTQ through the chain --------------------------------------------------------------------
+
+def gptq_patch(folder, layers="model.layers", parts=PARTS):
+    from src.quant.gptq import CALIBRATION
+
+    patch = patch_for(folder, "gptq", module_bits={parts[0]: 4})
+    patch["modules"] = parts
+    patch["base"]["calibration"] = {**CALIBRATION, "layers_path": layers}
+    return patch
+
+
+def hqq_weights(model):
+    return {name: module.dequantize() for name, module in model.named_modules() if isinstance(module, HQQLinear)}
+
+
+def test_a_gptq_patch_rebuilds_the_repaired_model_streaming_or_not(tiny, offline_calibration):
+    from src.quant.methods import get_method
+    from src.quant.module_swap import SwapRegistry
+    from src.quant.weight_source import CheckpointWeightSource
+
+    folder, tok = tiny
+    method = get_method("gptq")
+    model, _ = method.load(str(folder), 3, "cpu", "fp16")
+    registry = SwapRegistry(model, CheckpointWeightSource(str(folder)), device="cpu", method=method)
+    registry.commit(PARTS[0], 4)
+    registry.commit(PARTS[1], 8)
+    expected = logits(model, tok)
+    for streaming in (False, True):  # the Studio's Ship screen rebuilds with streaming=True
+        rebuilt, _ = load_repaired(gptq_patch(folder), "cpu", streaming=streaming)
+        assert torch.equal(logits(rebuilt, tok), expected), streaming
+
+
+@pytest.mark.parametrize("kind, layers, parts", [("qwen2", "model.layers", PARTS),
+                                                 ("gpt2", "transformer.h", GPT2_PARTS)])
+def test_the_kit_zip_ships_gptq_and_rebuilds_the_same_model(tmp_path, offline_calibration, kind, layers, parts):
+    import zipfile
+
+    folder = tmp_path / kind
+    tok = save_tiny(folder, kind)
+    patch = gptq_patch(folder, layers, parts)
+    kit_zip = build_kit(patch, {"memory_mb": 1}, [], tmp_path / "kit.zip")
+    with zipfile.ZipFile(kit_zip) as kit:
+        assert "gptq.py" in kit.namelist()
+        assert "pip install transformers hqq accelerate datasets" in kit.read("README.md").decode("utf-8")
+        kit.extractall(tmp_path / "kit")
+    spec = importlib.util.spec_from_file_location("unzipped_kit", tmp_path / "kit" / "fairgate.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    built, _, _ = module.load_repaired(module.read_patch(tmp_path / "kit" / "patch.json"), "cpu")
+    pipeline, _ = load_repaired(patch, "cpu")
+    ours, theirs = hqq_weights(built), hqq_weights(pipeline)
+    assert ours.keys() == theirs.keys()
+    assert all(torch.equal(ours[name], theirs[name]) for name in ours)
+    assert torch.equal(logits(built, tok), logits(pipeline, tok))
+
+
+def test_a_kit_without_gptq_has_no_extra_file(tiny, tmp_path):
+    import zipfile
+
+    with zipfile.ZipFile(build_kit(patch_for(tiny[0]), {"memory_mb": 1}, [], tmp_path / "kit.zip")) as kit:
+        assert "gptq.py" not in kit.namelist()
+
+
+def test_a_gptq_repair_publishes_in_hqqs_format_and_loads_back_bit_identical(tiny, tmp_path, offline_calibration):
+    from hqq.models.hf.base import AutoHQQHFModel
+
+    folder, _ = tiny
+    patch = gptq_patch(folder)
+    model, tokenizer = load_repaired(patch, "cpu")
+    publish(model, tokenizer, patch, {"memory_mb": 1.0}, TOKEN, api=FakeHub(tmp_path))
+    uploaded = tmp_path / "uploaded"
+    assert "compressed with GPTQ" in (uploaded / "README.md").read_text(encoding="utf-8")
+    loaded = AutoHQQHFModel.from_quantized(str(uploaded), device="cpu", compute_dtype=torch.float16)
+    assert torch.equal(logits(model, tokenizer), logits(loaded, tokenizer))
+
+
+def test_gptq_refuses_a_model_over_4b_before_downloading(tiny, monkeypatch):
+    from src.product.torch_backend import TooBigError, TorchBackend
+    from src.quant.methods import gptq as gptq_method
+
+    monkeypatch.setattr(gptq_method, "MAX_PARAMS", 1000)  # the tiny model stands in for one over the limit
+    with pytest.raises(TooBigError, match="GPTQ.*4B"):
+        TorchBackend(device="cpu", method="gptq", streaming=False).preflight(str(tiny[0]))
+    with pytest.raises(ValueError, match="GPTQ.*4B"):
+        gptq_method.GPTQMethod().load(str(tiny[0]), 3, "cpu", "fp16")
+
+
+def test_the_backend_reports_a_gptq_overflow_as_a_precision_error(tiny, monkeypatch):
+    from src.product.torch_backend import PrecisionError, TorchBackend
+    from src.quant.gptq import OverflowInCalibration
+    from src.quant.methods.gptq import GPTQMethod
+
+    def overflow(self, *args, **kwargs):
+        raise OverflowInCalibration("model.layers.1.mlp.down_proj: the numbers overflow (some models need bf16).")
+
+    monkeypatch.setattr(GPTQMethod, "load", overflow)
+    with pytest.raises(PrecisionError, match="bf16"):
+        TorchBackend(device="cpu", method="gptq", streaming=False).load_compressed(str(tiny[0]))
+
+
+def test_a_gptq_run_records_where_its_calibration_text_came_from():
+    from src.product.fast_repair import FastRepairConfig, make_patch
+    from src.quant.gptq import CALIBRATION
+
+    class Adapter:
+        arch, n_layers, layers_path = "qwen2", 2, "model.layers"
+        part_shapes = {"self_attn.q_proj": (64, 64)}
+
+    config = FastRepairConfig(model_id="x/y", method="gptq")
+    patch = make_patch(config, Adapter(), ["model.layers.0.self_attn.q_proj"], "fast_scan").to_dict()
+    assert patch["base"]["method"] == "gptq"
+    assert patch["base"]["calibration"] == {**CALIBRATION, "layers_path": "model.layers"}
+    hqq = make_patch(FastRepairConfig(model_id="x/y"), Adapter(), ["model.layers.0.self_attn.q_proj"], "fast_scan")
+    assert "calibration" not in hqq.to_dict()["base"]

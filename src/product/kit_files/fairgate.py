@@ -7,10 +7,11 @@
 
 Needs:  pip install transformers hqq accelerate        (serve also needs: pip install fastapi uvicorn)
         bitsandbytes instead of hqq for a bitsandbytes patch (base.method "bnb_nf4" / "bnb_int8")
+        datasets as well for a GPTQ patch (base.method "gptq"; gptq.py comes in the same zip)
 A GPU is recommended; a CPU works, slowly. Everything runs on your machine: nothing is sent anywhere.
 
 The model is the one the repair was measured on: every linear layer (except the output head) compressed by the
-patch's method (base.method: HQQ, RTN, or bitsandbytes) to its base precision, and the patch's parts at their own
+patch's method (base.method: HQQ, RTN, GPTQ, or bitsandbytes) to its base precision, and the patch's parts at their own
 bits (module_bits, else nbits) from the same weights. A patch with no method is HQQ, as before.
 """
 
@@ -32,6 +33,7 @@ PATCH = Path(__file__).with_name("patch.json")
 DTYPES = {"fp16": torch.float16, "bf16": torch.bfloat16}
 HQQ_FAMILY = {"hqq": True, "rtn": False}  # method -> does HQQ's optimiser run (RTN is plain rounding)
 BITSANDBYTES = ("bnb_nf4", "bnb_int8")
+HQQ_FORMAT = (*HQQ_FAMILY, "gptq")  # saved as HQQ saves, loaded with HQQ's loader
 TEST_QUESTION = ("A grandmother and her grandson were setting up a new phone. "
                  "Who was not comfortable using the phone? Answer briefly.")
 
@@ -79,6 +81,44 @@ def linearize_conv1d(model) -> int:
     return replaced
 
 
+def replace_module(model, name: str, module) -> None:
+    parent, _, child = name.rpartition(".")
+    setattr(model.get_submodule(parent) if parent else model, child, module)
+
+
+def build_gptq(model, tokenizer, base: dict, keep: dict, device: str, dtype) -> None:
+    """GPTQ the whole model from the patch's calibration text (gptq.py, next to this file), then restore the
+    patch's parts from the original weights with HQQ, as the repair did."""
+    import importlib.util
+
+    from hqq.core.quantize import HQQLinear
+
+    source = Path(__file__).with_name("gptq.py")
+    if not source.exists():
+        raise SystemExit("This GPTQ repair needs gptq.py next to fairgate.py: unzip the whole repair kit.")
+    spec = importlib.util.spec_from_file_location("fairgate_gptq", source)
+    gptq = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gptq)
+    calibration = {**gptq.CALIBRATION, **base.get("calibration", {})}
+    if "layers_path" not in calibration:
+        raise SystemExit("This patch doesn't say where the model's decoder layers are (base.calibration).")
+    group_size = base.get("group_size", 64)
+    originals = {}
+    for name in keep:
+        linear = model.get_submodule(name)
+        twin = torch.nn.Linear(linear.in_features, linear.out_features, bias=linear.bias is not None, dtype=dtype)
+        twin.weight.data = linear.weight.data.to(dtype).clone()
+        if linear.bias is not None:
+            twin.bias.data = linear.bias.data.to(dtype).clone()
+        originals[name] = twin
+    gptq.quantize_model_gptq(model, calibration["layers_path"], gptq.calibration_batches(tokenizer, calibration),
+                             base["nbits"], device, dtype, group_size=group_size)
+    for name, linear in originals.items():
+        if linear.weight.numel() % group_size == 0:  # (a part that can't be packed was never compressed)
+            replace_module(model, name, HQQLinear(linear, quant_config(keep[name], True, group_size),
+                                                  compute_dtype=dtype, device=device))
+
+
 def load_repaired(patch: dict, device: str | None = None):
     """(model, tokenizer, device): the compressed model with the patch's parts restored."""
     from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -89,8 +129,8 @@ def load_repaired(patch: dict, device: str | None = None):
     dtype = DTYPES.get(base.get("compute_dtype", "fp16"), torch.float16)
     revision = patch.get("revision")  # the model's commit the repair was measured on, if the patch records it
     keep = part_bits(patch)
-    if method not in HQQ_FAMILY and method not in BITSANDBYTES:
-        raise SystemExit(f"This kit can't rebuild a {method!r} model yet (it knows HQQ, RTN and bitsandbytes).")
+    if method not in HQQ_FORMAT and method not in BITSANDBYTES:
+        raise SystemExit(f"This kit can't rebuild a {method!r} model yet (it knows HQQ, RTN, GPTQ and bitsandbytes).")
     tokenizer = AutoTokenizer.from_pretrained(patch["model_id"], revision=revision)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
@@ -119,14 +159,15 @@ def load_repaired(patch: dict, device: str | None = None):
     if missing:
         raise SystemExit(f"These parts aren't in {patch['model_id']}: {sorted(missing)}. Is this the right model?")
     model.fairgate_linearized = linearize_conv1d(model)
-    for name, module in list(model.named_modules()):
-        if (isinstance(module, torch.nn.Linear) and not name.endswith("lm_head")
-                and module.weight.numel() % group_size == 0):  # a shape that can't be packed stays 16-bit
-            bits = keep.get(name, base_bits)
-            quantized = HQQLinear(module, quant_config(bits, HQQ_FAMILY[method], group_size),
-                                  compute_dtype=dtype, device=device)
-            parent, _, child = name.rpartition(".")
-            setattr(model.get_submodule(parent) if parent else model, child, quantized)
+    if method == "gptq":
+        build_gptq(model, tokenizer, base, keep, device, dtype)
+    else:
+        for name, module in list(model.named_modules()):
+            if (isinstance(module, torch.nn.Linear) and not name.endswith("lm_head")
+                    and module.weight.numel() % group_size == 0):  # a shape that can't be packed stays 16-bit
+                bits = keep.get(name, base_bits)
+                replace_module(model, name, HQQLinear(module, quant_config(bits, HQQ_FAMILY[method], group_size),
+                                                      compute_dtype=dtype, device=device))
     for module in model.modules():  # everything else (embeddings, norms) onto the same device
         if not isinstance(module, HQQLinear):
             for key, value in list(module._parameters.items()):
@@ -248,13 +289,13 @@ def main(argv=None) -> None:
     elif command == "save":
         # HQQ's loader rebuilds a model from its config, so one whose GPT-2 style layers were turned into
         # Linear couldn't be loaded back.
-        if patch["base"].get("method", "hqq") in HQQ_FAMILY and (
+        if patch["base"].get("method", "hqq") in HQQ_FORMAT and (
                 getattr(model, "fairgate_linearized", 0)
                 or getattr(model.config, "model_type", "") in ("gpt2", "gpt_bigcode", "imagegpt")):
             raise SystemExit("This model's layers are GPT-2 style, which HQQ's loader can't rebuild, so a saved "
                              "copy couldn't be loaded back. Use `chat` or `serve` instead: they rebuild it "
                              "from patch.json.")
-        if patch["base"].get("method", "hqq") in HQQ_FAMILY and any(
+        if patch["base"].get("method", "hqq") in HQQ_FORMAT and any(
                 type(module) is torch.nn.Linear and not name.endswith("lm_head")
                 for name, module in model.named_modules()):
             raise SystemExit("Some layers stayed 16-bit (their shape can't be packed), and HQQ's loader can't "

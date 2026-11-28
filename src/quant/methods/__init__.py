@@ -19,6 +19,12 @@ def _rtn(**kwargs) -> Method:
     return RTNMethod(**kwargs)
 
 
+def _gptq(**kwargs) -> Method:
+    from src.quant.methods.gptq import GPTQMethod
+
+    return GPTQMethod(**kwargs)
+
+
 def _bnb_nf4(**kwargs) -> Method:
     from src.quant.methods.bnb import BnbNF4Method
 
@@ -32,11 +38,11 @@ def _bnb_int8(**kwargs) -> Method:
 
 
 # Methods built on HQQ's container take a group size (the others have no such setting).
-GROUPED = ("hqq", "rtn")
+GROUPED = ("hqq", "rtn", "gptq")
 
 # name -> factory. Each method registers here; imports stay lazy so a method's library (bitsandbytes)
 # is only needed when that method is used.
-FACTORIES = {"hqq": _hqq, "rtn": _rtn, "bnb_nf4": _bnb_nf4, "bnb_int8": _bnb_int8}
+FACTORIES = {"hqq": _hqq, "rtn": _rtn, "gptq": _gptq, "bnb_nf4": _bnb_nf4, "bnb_int8": _bnb_int8}
 
 
 def method_names() -> list[str]:

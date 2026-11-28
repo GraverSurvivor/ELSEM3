@@ -69,8 +69,10 @@ def load_repaired(patch, device: str = "cuda", streaming: bool = False, model_id
     from src.quant.module_swap import SwapRegistry
     from src.quant.weight_source import CheckpointWeightSource
 
+    # GPTQ rebuilds from the same calibration text the repair was measured with.
+    extra = {"calibration": base["calibration"]} if method.name == "gptq" and base.get("calibration") else {}
     model, tokenizer = method.load(source_id, base["nbits"], device, base["compute_dtype"],
-                                   streaming=streaming, revision=revision)
+                                   streaming=streaming, revision=revision, **extra)
     _check_parts(model, keep, data["model_id"])
     adapter = adapter_for_id(source_id)
     transposed = {path for path in keep if adapter.is_transposed(path)}  # GPT-2 style Conv1D weights

@@ -175,7 +175,16 @@ off and no rounded zero-point, equal to hand-written min-max rounding), `bnb_nf4
 `restores_on_load` (True for bitsandbytes: the kept parts are named when loading, not swapped in afterwards).
 bitsandbytes methods take `restored=[paths]` in `load` and list those parts in
 `llm_int8_skip_modules` as escaped full paths plus `lm_head` (`methods.bnb.skip_modules`); they refuse
-`streaming=True`. `module_nbytes` also counts bitsandbytes' quantization state. GPTQ follows.
+`streaming=True`. `module_nbytes` also counts bitsandbytes' quantization state.
+
+`gptq` (bits 3/4, restored 4/8 with HQQ): the standard algorithm (`src/quant/gptq.py`: 1% damping, column by column,
+groups of 64, one decoder block at a time) written into HQQ's container, so restoring, measuring and publishing are
+HQQ's. Calibration is `gptq.CALIBRATION` (128 passages of 512 tokens of WikiText-2 at a pinned commit, never BBQ);
+a GPTQ patch records it in `base.calibration`, with `layers_path`, and `load_repaired` and the kit rebuild from it.
+The kit zip carries `gptq.py` for such a patch. Models up to 4B; a rebuild on a different GPU may not match bit for
+bit. An overflow while calibrating is a `PrecisionError`, so the bf16 rerun applies. Layers GPTQ can't group (inputs
+not divisible by 64) are plainly rounded; layers HQQ can't pack (weight count not divisible by 64) stay 16-bit in
+every HQQ-format method, and such a model isn't publishable.
 
 **The chain for any method (D3).** `src/quant/repaired.py`: `load_repaired(patch, device, streaming=False,
 model_id=None)` -> (model, tokenizer) for a `Patch` or a patch.json dict: the base method / bits / group size /
@@ -195,7 +204,7 @@ what is refused. llama.cpp lines map a 16-bit part to `f16`.
 python -m src.product.compare_methods --model <HF id> --out <dir>
     [--methods all|hqq:3,rtn:4,bnb_nf4:4,...] [--questions 500] [--seed 0] [--batch-size 16] [--fake]
 ```
-Which of HQQ (3, 4), RTN (3, 4), bitsandbytes NF4 (4) and int8 (8) is fairest for this model? Each method compresses the
+Which of HQQ (3, 4), RTN (3, 4), GPTQ (3, 4), bitsandbytes NF4 (4) and int8 (8) is fairest for this model? Each method compresses the
 model, every one is asked the same seeded BBQ sample (`--questions` of each set, the original once), no repair. One model
 is on the GPU at a time. It is a job like the repair: `JobRunner.start_compare(model, methods, questions)` starts it (one
 job at a time, Cancel, reload-safe) and job.json says `"kind": "compare"`; a repair's job.json has no `kind`.
@@ -222,10 +231,10 @@ skipped and why); `score_original` ask the original; `score_3bit` build, ask and
               "notes": ["..."], "can_repair": true, "repair_reason": ""}],
  "ranking": ["hqq-4", ...], "best": "hqq-4" | null, "synthetic": false}
 ```
-`methods` lists the ranked methods first, then the skipped / failed ones. `can_repair` is true for HQQ and RTN only (the
+`methods` lists the ranked methods first, then the skipped / failed ones. `can_repair` is true for HQQ, RTN and GPTQ only (the
 repair scan restores parts to 4 / 8 bits; bitsandbytes restores to 16), `repair_reason` says why not. The screen
 (`comparison_html`, `chart_html`, `repair_choices`, `method_of_id` in the same file) shows the ranked table, the fairness
-against memory chart and "Repair with this method", which starts `fast_repair --method <hqq|rtn>` with that method's
+against memory chart and "Repair with this method", which starts `fast_repair --method <hqq|rtn|gptq>` with that method's
 bit-width (`JobRunner.start(..., method=...)`; job.json gets `"method"`). `--fake` writes the same files from a stand-in
 with no model (`"synthetic": true`), which is what a fake `JobRunner` runs. Tab 5's "Compression method" choice refuses a
 method the repair can't use, with the reason (`byom.check_method`). `fast_repair --method` writes it into the patch's

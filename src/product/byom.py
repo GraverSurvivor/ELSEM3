@@ -129,10 +129,11 @@ def check_bits(bits) -> int:
     raise ValueError("Pick 3-bit or 4-bit compression.")
 
 
-# How the model is compressed (screen 5's "Compression method"). The repair can use HQQ and RTN; the others can be
+# How the model is compressed (screen 5's "Compression method"). The repair can use HQQ, RTN and GPTQ; the others can be
 # compared (the "Compare compression methods" panel) and are refused for a repair with the reason.
 METHODS = {"hqq": "HQQ: the project's method",
            "rtn": "RTN: plain rounding, the simplest",
+           "gptq": "GPTQ: calibrated rounding (models up to 4B)",
            "bnb_nf4": "bitsandbytes NF4 (4-bit)",
            "bnb_int8": "bitsandbytes int8 (8-bit)"}
 

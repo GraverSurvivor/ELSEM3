@@ -203,6 +203,12 @@ for tab 5 (tabs 1-4 use saved results, models up to ~4B);
   `--byom-pipeline fake` and `--byom-replay <run>` use `src/product/byom_fake.py`, a stand-in that
   writes the same files without a GPU; its reports carry `synthetic`/`replayed_from`, shown as a banner.
 
+**Compression methods (contracts C8/C9).** `src/quant/methods/`: hqq, rtn, gptq, bnb_nf4, bnb_int8 behind one
+`Method` interface; HQQ stays byte-identical. GPTQ (`src/quant/gptq.py`, self-contained because the repair kit ships
+it) calibrates on pinned WikiText-2, never BBQ, and writes HQQ's container; up to 4B. "Compare methods"
+(`src/product/compare_methods.py`) ranks them at one compute dtype (bf16 for all if any overflows). Weight shapes
+whose count doesn't divide by 64 stay 16-bit and say so.
+
 **Fast Repair (sprint, Oct 2026; contracts in docs/CONTRACTS.md).** `src/models/adapter.py`
 (Person 1) gives any supported model's parts (phi3, qwen2, llama, mistral), their shapes and GGUF
 names; for Phi-3.5 it equals the 128 candidates exactly, and `candidate_paths_for_model`,

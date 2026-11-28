@@ -235,12 +235,15 @@ Qwen2 and GPT-2: compress, repair two parts, save, load, identical logits) shoul
 ## Compare methods: the GPU runs (Person 4)
 After the usual clone and install on a T4 (and `check_reproduction` PASS), `pip install -q bitsandbytes`, then:
 ```python
-# Which compression is fairest for Qwen2.5-3B? (about 1 hour: six methods, 500 + 500 questions each)
+# Which compression is fairest for Qwen2.5-3B? (eight methods, 500 + 500 questions each; over an hour)
 !python -m src.product.compare_methods --model Qwen/Qwen2.5-3B-Instruct --out results/compare_qwen3b
-# One repair per method on Qwen2.5-1.5B (HQQ and RTN; the others are refused with a reason)
+# One repair per method on Qwen2.5-1.5B (HQQ, RTN and GPTQ; the others are refused with a reason)
 !python -m src.product.fast_repair --model Qwen/Qwen2.5-1.5B-Instruct --method hqq --out results/repair_1p5b_hqq
 !python -m src.product.fast_repair --model Qwen/Qwen2.5-1.5B-Instruct --method rtn --out results/repair_1p5b_rtn
+!python -m src.product.fast_repair --model Qwen/Qwen2.5-1.5B-Instruct --method gptq --out results/repair_1p5b_gptq
 ```
+GPTQ's first use downloads WikiText-2 (its calibration text, at a pinned commit) and takes extra minutes per
+model while it calibrates.
 `results/compare_qwen3b/comparison.json` is the ranked result; `python -m src.product.compare_methods --model x/y --fake
 --out DIR` makes the same files with no GPU. Keep the three folders (not committed: `results/` is ignored) and tell the
 others the numbers.
