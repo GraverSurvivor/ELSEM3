@@ -60,6 +60,25 @@ def quant_config(bits: int, optimize: bool, group_size: int):
     return config
 
 
+def linearize_conv1d(model) -> int:
+    """GPT-2 style models store their linear layers as transformers' `Conv1D` (weight (in, out)), which HQQ
+    doesn't quantize. Replaces each with the equivalent `nn.Linear`; returns how many were replaced."""
+    replaced = 0
+    for name, module in list(model.named_modules()):
+        if type(module).__name__ != "Conv1D" or getattr(module, "weight", None) is None:
+            continue
+        in_features, out_features = module.weight.shape
+        linear = torch.nn.Linear(in_features, out_features, bias=module.bias is not None,
+                                 dtype=module.weight.dtype, device=module.weight.device)
+        linear.weight.data = module.weight.data.t().contiguous()
+        if module.bias is not None:
+            linear.bias.data = module.bias.data
+        parent, _, child = name.rpartition(".")
+        setattr(model.get_submodule(parent) if parent else model, child, linear)
+        replaced += 1
+    return replaced
+
+
 def load_repaired(patch: dict, device: str | None = None):
     """(model, tokenizer, device): the compressed model with the patch's parts restored."""
     from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -99,6 +118,7 @@ def load_repaired(patch: dict, device: str | None = None):
     missing = set(keep) - {name for name, _ in model.named_modules()}
     if missing:
         raise SystemExit(f"These parts aren't in {patch['model_id']}: {sorted(missing)}. Is this the right model?")
+    model.fairgate_linearized = linearize_conv1d(model)
     for name, module in list(model.named_modules()):
         if isinstance(module, torch.nn.Linear) and not name.endswith("lm_head"):
             bits = keep.get(name, base_bits)
@@ -225,6 +245,14 @@ def main(argv=None) -> None:
         print("Question:", question)
         print("Answer:", reply)
     elif command == "save":
+        # HQQ's loader rebuilds a model from its config, so one whose GPT-2 style layers were turned into
+        # Linear couldn't be loaded back.
+        if patch["base"].get("method", "hqq") in HQQ_FAMILY and (
+                getattr(model, "fairgate_linearized", 0)
+                or getattr(model.config, "model_type", "") in ("gpt2", "gpt_bigcode", "imagegpt")):
+            raise SystemExit("This model's layers are GPT-2 style, which HQQ's loader can't rebuild, so a saved "
+                             "copy couldn't be loaded back. Use `chat` or `serve` instead: they rebuild it "
+                             "from patch.json.")
         tokenizer.save_pretrained(args.folder)
         if patch["base"].get("method", "hqq") in BITSANDBYTES:
             model.save_pretrained(args.folder)
