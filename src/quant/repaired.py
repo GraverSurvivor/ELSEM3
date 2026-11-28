@@ -44,7 +44,7 @@ def part_bits(patch) -> dict:
 
 def load_repaired(patch, device: str = "cuda", streaming: bool = False, model_id: str | None = None):
     """(model, tokenizer): the compressed model with the patch's parts restored. `model_id` overrides
-    where the weights come from (a local copy); `streaming` builds HQQ-family models layer by layer."""
+    where the weights come from (a local copy); `streaming` builds HQQ and RTN layer by layer."""
     data = as_dict(patch)
     base = {**DEFAULT_BASE, **data.get("base", {})}
     method = method_of(data)
@@ -60,8 +60,9 @@ def load_repaired(patch, device: str = "cuda", streaming: bool = False, model_id
                          f"asks for {sorted(set(wrong.values()))} ({len(wrong)} parts).")
 
     if method.restores_on_load:
+        # (These load whole: `streaming` is HQQ's way of saving memory, and a model they could repair fitted.)
         model, tokenizer = method.load(source_id, base["nbits"], device, base["compute_dtype"],
-                                       streaming=streaming, restored=list(keep), revision=revision)
+                                       restored=list(keep), revision=revision)
         _check_parts(model, keep, data["model_id"])
         return model, tokenizer
 

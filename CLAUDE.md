@@ -207,7 +207,8 @@ for tab 5 (tabs 1-4 use saved results, models up to ~4B);
 `Method` interface; HQQ stays byte-identical. GPTQ (`src/quant/gptq.py`, self-contained because the repair kit ships
 it) calibrates on pinned WikiText-2, never BBQ, and writes HQQ's container; up to 4B. "Compare methods"
 (`src/product/compare_methods.py`) ranks them at one compute dtype (bf16 for all if any overflows). Weight shapes
-whose count doesn't divide by 64 stay 16-bit and say so.
+whose count doesn't divide by 64 stay 16-bit and say so. bitsandbytes NF4 is repaired by `--pipeline v2` only (parts back to
+plain 16-bit; the budget is still stated at 8-bit); int8 is compared only.
 
 **Fast Repair (sprint, Oct 2026; contracts in docs/CONTRACTS.md).** `src/models/adapter.py`
 (Person 1) gives any supported model's parts (phi3, qwen2, llama, mistral), their shapes and GGUF

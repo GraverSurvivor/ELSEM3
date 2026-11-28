@@ -408,3 +408,35 @@ def test_a_gptq_run_records_where_its_calibration_text_came_from():
     assert patch["base"]["calibration"] == {**CALIBRATION, "layers_path": "model.layers"}
     hqq = make_patch(FastRepairConfig(model_id="x/y"), Adapter(), ["model.layers.0.self_attn.q_proj"], "fast_scan")
     assert "calibration" not in hqq.to_dict()["base"]
+
+
+# --- repairing a bitsandbytes model ------------------------------------------------------------
+
+def test_nf4_is_repaired_by_version_two_only_and_int8_not_at_all():
+    from src.product.byom import pipeline_command
+    from src.product.compare_methods import repair_refusal
+    from src.product.fast_repair import FastRepairConfig
+
+    config = FastRepairConfig(model_id="x/y", method="bnb_nf4", pipeline="v2")
+    assert (config.base_nbits, config.nbits) == (4, 16)  # 4-bit everywhere else, restored parts plain 16-bit
+    with pytest.raises(ValueError, match="version 2"):
+        FastRepairConfig(model_id="x/y", method="bnb_nf4")
+    with pytest.raises(ValueError, match="compared but not repaired"):
+        FastRepairConfig(model_id="x/y", method="bnb_int8", pipeline="v2")
+    with pytest.raises(ValueError, match="compresses to 4-bit, not 3-bit"):
+        FastRepairConfig(model_id="x/y", method="bnb_nf4", pipeline="v2", base_nbits=3)
+    assert repair_refusal("bnb_nf4", 4) == ""
+    assert "compared but not repaired" in repair_refusal("bnb_int8", 8)
+    command = pipeline_command("real", "a/b", "fast", 1000, Path("out"), method="bnb_nf4")
+    assert command[command.index("--pipeline") + 1] == "v2" and command[command.index("--method") + 1] == "bnb_nf4"
+    assert "--pipeline" not in pipeline_command("real", "a/b", "fast", 1000, Path("out"), method="rtn")
+
+
+@needs_bnb
+def test_a_bitsandbytes_patch_rebuilds_when_asked_to_stream(tiny):
+    """The Studio's Ship screen always asks for layer-by-layer building; bitsandbytes loads whole instead."""
+    folder, tok = tiny
+    patch = patch_for(folder, "bnb_nf4", base_bits=4, nbits=16)
+    streamed, _ = load_repaired(patch, "cpu", streaming=True)
+    whole, _ = load_repaired(patch, "cpu")
+    assert torch.equal(logits(streamed, tok), logits(whole, tok))

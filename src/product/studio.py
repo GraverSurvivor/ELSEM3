@@ -1344,7 +1344,7 @@ def build_app(backend, data: StudioData, byom: "ByomSetup | None" = None, api=No
                     byom_mode = gr.Radio(list(BYOM_MODES.values()), value=BYOM_MODES["fast"], label="Mode", scale=3)
                     byom_bits = gr.Radio(list(BYOM_BITS.values()), value=BYOM_BITS[0], label="Compress to", scale=2)
                 byom_method = gr.Radio(list(BYOM_METHODS.values()), value=BYOM_METHODS["hqq"],
-                                       label="Compression method (the repair works with HQQ, RTN and GPTQ; the others "
+                                       label="Compression method (the repair works with all but bitsandbytes int8, which "
                                              "can be compared below)")
                 byom_token = gr.Textbox(label="Hugging Face token: only for gated models such as Meta's Llama (accept "
                                               "the model's licence on its Hugging Face page first). Used for this "

@@ -231,10 +231,11 @@ skipped and why); `score_original` ask the original; `score_3bit` build, ask and
               "notes": ["..."], "can_repair": true, "repair_reason": ""}],
  "ranking": ["hqq-4", ...], "best": "hqq-4" | null, "synthetic": false}
 ```
-`methods` lists the ranked methods first, then the skipped / failed ones. `can_repair` is true for HQQ, RTN and GPTQ only (the
-repair scan restores parts to 4 / 8 bits; bitsandbytes restores to 16), `repair_reason` says why not. The screen
+`methods` lists the ranked methods first, then the skipped / failed ones. `can_repair` is true for HQQ, RTN, GPTQ and bitsandbytes NF4 (the
+HQQ family restores parts to 4 / 8 bits; NF4 to plain 16-bit, in `--pipeline v2` only, with the budget still
+stated at 8-bit so it buys fewer parts; int8 is compared only), `repair_reason` says why not. The screen
 (`comparison_html`, `chart_html`, `repair_choices`, `method_of_id` in the same file) shows the ranked table, the fairness
-against memory chart and "Repair with this method", which starts `fast_repair --method <hqq|rtn|gptq>` with that method's
+against memory chart and "Repair with this method", which starts `fast_repair --method <hqq|rtn|gptq|bnb_nf4>` (NF4 adds `--pipeline v2`) with that method's
 bit-width (`JobRunner.start(..., method=...)`; job.json gets `"method"`). `--fake` writes the same files from a stand-in
 with no model (`"synthetic": true`), which is what a fake `JobRunner` runs. Tab 5's "Compression method" choice refuses a
 method the repair can't use, with the reason (`byom.check_method`). `fast_repair --method` writes it into the patch's

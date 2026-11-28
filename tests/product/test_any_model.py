@@ -59,6 +59,9 @@ def _save(model_type, tmp_path, tokenizer):
     return folder
 
 
+from tests.quant.tiny_models import needs_bnb  # noqa: E402
+
+
 class FairOriginal(TorchBackend):
     """The real backend on CPU; only the original's answers are fair by construction."""
 
@@ -142,6 +145,38 @@ def test_version_two_runs_on_real_models(model_type, tmp_path, tokenizer, monkey
     from src.product.compare_objectives import compare, load
 
     assert compare(load(config.out / "study.jsonl"), repeats=5)["parts"] == 6
+
+
+@needs_bnb
+@pytest.mark.parametrize("model_type", ["qwen2", "gpt2"])
+def test_version_two_repairs_a_bitsandbytes_model(model_type, tmp_path, tokenizer, monkeypatch):
+    """NF4 with real bitsandbytes: the whole of version 2 runs. A random tiny model rarely gains from a restore,
+    so what a kept repair writes is checked in test_no_dead_ends, and the rebuild in test_done_when."""
+    import psutil
+    import torch
+    from transformers import AutoTokenizer
+
+    from src.quant.repaired import load_repaired
+
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: type("M", (), {"available": 64e9})())
+    folder = _save(model_type, tmp_path, AutoTokenizer.from_pretrained(TOKENIZER, local_files_only=True))
+    config = FastRepairConfig(model_id=str(folder), questions=160, out=tmp_path / "job", pipeline="v2",
+                              method="bnb_nf4", max_restore=0.9)
+    backend = FairOriginal(device="cpu", method="bnb_nf4", base_nbits=config.base_nbits)
+    report = run(config, backend, load_questions=lambda: (_questions("ambig"), _questions("disambig")))
+    assert report["outcome"] in ("repaired", "rejected", "no_gain"), report["outcome_reason"]
+    assert report["base_nbits"] == 4 and report["scan"]["trials"] >= len(report["part_types"])
+    kept = report["kept"]
+    assert set(report["kept_bits"].values()) <= {16}
+    added = backend.registry.deployed_overhead_bytes() if kept else 0
+    assert added <= report["restore_budget_bytes"] * 1.02 + 256 * len(kept)  # (a code table per tiny layer)
+    if report["patch"]:
+        patch = json.loads((config.out / "patch.json").read_text(encoding="utf-8"))
+        assert patch["nbits"] == 16 and patch["base"]["method"] == "bnb_nf4" and patch["base"]["nbits"] == 4
+        rebuilt, _ = load_repaired(patch, "cpu", streaming=True)
+        ids = torch.arange(1, 9).unsqueeze(0)
+        with torch.no_grad():
+            assert torch.equal(rebuilt(input_ids=ids).logits, backend.compressed(input_ids=ids).logits)
 
 
 def test_a_model_too_big_for_the_machine_is_refused_before_downloading(tmp_path, monkeypatch, tokenizer):

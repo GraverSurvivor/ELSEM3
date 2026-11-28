@@ -57,15 +57,15 @@ def test_compare_then_repair_with_the_fairest_method(screen):
     from src.product import byom
 
     _, handlers, runner = screen
-    picked = ["HQQ 3-bit", "HQQ 4-bit", "RTN 4-bit", "bitsandbytes NF4 4-bit"]
+    picked = ["HQQ 3-bit", "HQQ 4-bit", "RTN 4-bit", "bitsandbytes int8 8-bit"]
     handlers["compare_start"]("Qwen/Qwen2.5-3B-Instruct", picked, "")
     job = runner.current()
-    assert runner.job_info(job)["kind"] == "compare" and runner.job_info(job)["methods"] == "hqq:3,hqq:4,rtn:4,bnb_nf4:4"
+    assert runner.job_info(job)["kind"] == "compare" and runner.job_info(job)["methods"] == "hqq:3,hqq:4,rtn:4,bnb_int8:8"
     wait(runner, job)
 
     table, chart, choice, button = handlers["compare_refresh"]()
     assert "RTN 4-bit" in table and "<svg" in chart and button["visible"] is True
-    assert [value for _, value in choice["choices"]] == ["hqq-4", "rtn-4", "hqq-3"]  # no bitsandbytes: can't repair yet
+    assert [value for _, value in choice["choices"]] == ["hqq-4", "rtn-4", "hqq-3"]  # no int8: it can't be repaired
 
     handlers["compare_repair_start"]("rtn-4", byom.MODES["fast"], 0.10, "")
     repair = runner.current()
@@ -88,7 +88,7 @@ def test_a_diagnosis_takes_the_method_choice_and_refuses_what_the_repair_cannot_
         runner.cancel(job)
     before = runner.current()
     handlers["byom_start"]("Qwen/Qwen2.5-3B-Instruct", byom.MODES["fast"], byom.BITS[0], byom.BUDGETS[0.10], "",
-                           byom.METHODS["bnb_nf4"])  # refused with a warning; nothing starts
+                           byom.METHODS["bnb_int8"])  # refused with a warning; nothing starts
     assert runner.current() == before
 
 

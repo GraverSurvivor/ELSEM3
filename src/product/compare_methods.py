@@ -49,8 +49,10 @@ from src.quant.methods import get_method
 # The methods on offer, with the bit-widths each can compress the whole model to.
 OFFERED = (("hqq", 3), ("hqq", 4), ("rtn", 3), ("rtn", 4), ("gptq", 3), ("gptq", 4), ("bnb_nf4", 4),
            ("bnb_int8", 8))
-# What the repair pipeline can do today (`fast_repair --method`): its steps restore parts to 4 or 8 bits.
-REPAIRABLE = {"hqq": (3, 4), "rtn": (3, 4), "gptq": (3, 4)}
+# What the repair pipeline can do (`fast_repair --method`). HQQ's family restores parts to 4 or 8 bits;
+# bitsandbytes NF4 restores them to plain 16-bit, with version 2 of the pipeline only. int8 is already light
+# compression, so it is compared and not repaired.
+REPAIRABLE = {"hqq": (3, 4), "rtn": (3, 4), "gptq": (3, 4), "bnb_nf4": (4,)}
 DEFAULT_QUESTIONS = 500          # of each question set (ambiguous, stated-answer)
 HEDGING_NOTE = 0.03              # "can't tell" added on stated-answer questions worth a note (the verdict's limit)
 ACCURACY_NOTE = 0.05             # right answers lost worth a note (fast_repair.OTHER_DAMAGE)
@@ -86,8 +88,8 @@ def repair_refusal(name: str, bits: int) -> str:
         return reason
     method = get_method(name)
     if method.restores_on_load:
-        return (f"{method.label} restores parts only to plain 16-bit, and the repair scan restores them to 4- or "
-                "8-bit, so it can be compared but not repaired yet.")
+        return (f"{method.label} can be compared but not repaired: it is already light compression, and its parts "
+                "could only be restored to plain 16-bit.")
     return f"The repair can't use {describe(name, bits)} yet."
 
 

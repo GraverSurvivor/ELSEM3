@@ -80,8 +80,8 @@ class FastScanConfig:
             raise ValueError(f"screen_probe must be >= 0, got {self.screen_probe}")
         if not self.threshold > 0:
             raise ValueError(f"threshold must be > 0, got {self.threshold}")
-        if self.nbits not in (4, 8):
-            raise ValueError(f"nbits must be 4 or 8, got {self.nbits}")
+        if self.nbits not in (4, 8, 16):  # 16: a bitsandbytes part goes back to plain 16-bit
+            raise ValueError(f"nbits must be 4, 8 or 16, got {self.nbits}")
 
 
 @dataclass

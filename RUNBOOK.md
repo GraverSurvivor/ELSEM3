@@ -237,10 +237,11 @@ After the usual clone and install on a T4 (and `check_reproduction` PASS), `pip 
 ```python
 # Which compression is fairest for Qwen2.5-3B? (eight methods, 500 + 500 questions each; over an hour)
 !python -m src.product.compare_methods --model Qwen/Qwen2.5-3B-Instruct --out results/compare_qwen3b
-# One repair per method on Qwen2.5-1.5B (HQQ, RTN and GPTQ; the others are refused with a reason)
+# One repair per method on Qwen2.5-1.5B (int8 is compared only; NF4 is repaired by version 2)
 !python -m src.product.fast_repair --model Qwen/Qwen2.5-1.5B-Instruct --method hqq --out results/repair_1p5b_hqq
 !python -m src.product.fast_repair --model Qwen/Qwen2.5-1.5B-Instruct --method rtn --out results/repair_1p5b_rtn
 !python -m src.product.fast_repair --model Qwen/Qwen2.5-1.5B-Instruct --method gptq --out results/repair_1p5b_gptq
+!python -m src.product.fast_repair --model Qwen/Qwen2.5-1.5B-Instruct --method bnb_nf4 --pipeline v2 --out results/repair_1p5b_nf4
 ```
 GPTQ's first use downloads WikiText-2 (its calibration text, at a pinned commit) and takes extra minutes per
 model while it calibrates.
