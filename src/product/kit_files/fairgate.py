@@ -120,7 +120,8 @@ def load_repaired(patch: dict, device: str | None = None):
         raise SystemExit(f"These parts aren't in {patch['model_id']}: {sorted(missing)}. Is this the right model?")
     model.fairgate_linearized = linearize_conv1d(model)
     for name, module in list(model.named_modules()):
-        if isinstance(module, torch.nn.Linear) and not name.endswith("lm_head"):
+        if (isinstance(module, torch.nn.Linear) and not name.endswith("lm_head")
+                and module.weight.numel() % group_size == 0):  # a shape that can't be packed stays 16-bit
             bits = keep.get(name, base_bits)
             quantized = HQQLinear(module, quant_config(bits, HQQ_FAMILY[method], group_size),
                                   compute_dtype=dtype, device=device)
@@ -253,6 +254,11 @@ def main(argv=None) -> None:
             raise SystemExit("This model's layers are GPT-2 style, which HQQ's loader can't rebuild, so a saved "
                              "copy couldn't be loaded back. Use `chat` or `serve` instead: they rebuild it "
                              "from patch.json.")
+        if patch["base"].get("method", "hqq") in HQQ_FAMILY and any(
+                type(module) is torch.nn.Linear and not name.endswith("lm_head")
+                for name, module in model.named_modules()):
+            raise SystemExit("Some layers stayed 16-bit (their shape can't be packed), and HQQ's loader can't "
+                             "rebuild such a model. Use `chat` or `serve` instead.")
         tokenizer.save_pretrained(args.folder)
         if patch["base"].get("method", "hqq") in BITSANDBYTES:
             model.save_pretrained(args.folder)

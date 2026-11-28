@@ -217,7 +217,7 @@ class TorchBackend:
             return f"{self.method.label} {self.base_nbits}-bit, built layer by layer once the reference has answered"
         if self.streaming:
             self._build_streamed()
-            return f"{self.method.label} {self.base_nbits}-bit, built layer by layer"
+            return f"{self.method.label} {self.base_nbits}-bit, built layer by layer{self._kept_note()}"
 
         from src.quant.module_swap import SwapRegistry
         from src.quant.weight_source import CheckpointWeightSource
@@ -231,8 +231,18 @@ class TorchBackend:
         gc.collect()
         torch.cuda.empty_cache()
         if self.method.name == "hqq":
-            return f"HQQ {self.base_nbits}-bit, group 64, {self.dtype} compute"
-        return f"{self.method.label} {self.base_nbits}-bit, {self.dtype} compute"
+            return f"HQQ {self.base_nbits}-bit, group 64, {self.dtype} compute{self._kept_note()}"
+        return f"{self.method.label} {self.base_nbits}-bit, {self.dtype} compute{self._kept_note()}"
+
+    def _kept_note(self) -> str:
+        """Says how many layers an HQQ-format model left 16-bit because their shape can't be packed."""
+        import torch.nn as nn
+
+        if self.method.restores_on_load:
+            return ""
+        kept = sum(type(module) is nn.Linear and not name.endswith("lm_head")
+                   for name, module in self.compressed.named_modules())
+        return f" · {kept} layers kept at 16-bit (their shape doesn't divide by 64)" if kept else ""
 
     def _build_streamed(self) -> None:
         from src.quant.module_swap import SwapRegistry

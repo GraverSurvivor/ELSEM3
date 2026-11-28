@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import torch
 
-from src.quant.hqq_quantizer import DEFAULT_GROUP_SIZE, build_quant_config
+from src.quant.hqq_quantizer import DEFAULT_GROUP_SIZE, build_quant_config, packable
 
 LINEAR_TYPES = ("Linear", "Conv1D")
 
@@ -52,8 +52,10 @@ def load_streaming(model_id: str, nbits: int, device: str = "cuda", dtype: torch
         linear = source.get_linear(name, dtype=dtype)
         parent, _, child = name.rpartition(".")
         bits = (keep or {}).get(name, nbits)
-        setattr(model.get_submodule(parent) if parent else model, child,
-                HQQLinear(linear, configs[bits], compute_dtype=dtype, device=device))
+        part = (HQQLinear(linear, configs[bits], compute_dtype=dtype, device=device)
+                if packable(linear.weight, group_size)  # else it can't be packed: it stays 16-bit
+                else linear.to(device=device, dtype=dtype).requires_grad_(False))
+        setattr(model.get_submodule(parent) if parent else model, child, part)
 
     tied = bool(getattr(config, "tie_word_embeddings", False))
     for name, param in list(model.named_parameters()):
