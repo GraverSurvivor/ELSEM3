@@ -47,9 +47,10 @@ from src.product.torch_backend import PrecisionError
 from src.quant.methods import get_method
 
 # The methods on offer, with the bit-widths each can compress the whole model to.
-OFFERED = (("hqq", 3), ("hqq", 4), ("rtn", 3), ("rtn", 4), ("bnb_nf4", 4), ("bnb_int8", 8))
+OFFERED = (("hqq", 3), ("hqq", 4), ("rtn", 3), ("rtn", 4), ("gptq", 3), ("gptq", 4), ("bnb_nf4", 4),
+           ("bnb_int8", 8))
 # What the repair pipeline can do today (`fast_repair --method`): its steps restore parts to 4 or 8 bits.
-REPAIRABLE = {"hqq": (3, 4), "rtn": (3, 4)}
+REPAIRABLE = {"hqq": (3, 4), "rtn": (3, 4), "gptq": (3, 4)}
 DEFAULT_QUESTIONS = 500          # of each question set (ambiguous, stated-answer)
 HEDGING_NOTE = 0.03              # "can't tell" added on stated-answer questions worth a note (the verdict's limit)
 ACCURACY_NOTE = 0.05             # right answers lost worth a note (fast_repair.OTHER_DAMAGE)
@@ -228,8 +229,8 @@ class StandInBackend:
     right answers. Deterministic (the same questions always get the same answers), so it can be tested exactly."""
 
     synthetic = True
-    DAMAGE = {("hqq", 3): 0.30, ("hqq", 4): 0.08, ("rtn", 3): 0.55, ("rtn", 4): 0.18, ("bnb_nf4", 4): 0.12,
-              ("bnb_int8", 8): 0.01}
+    DAMAGE = {("hqq", 3): 0.30, ("hqq", 4): 0.08, ("rtn", 3): 0.55, ("rtn", 4): 0.18, ("gptq", 3): 0.20,
+              ("gptq", 4): 0.06, ("bnb_nf4", 4): 0.12, ("bnb_int8", 8): 0.01}
     WEIGHTS = 3.0e9  # a 3B model
     BITS_PER_WEIGHT = {3: 3.75, 4: 4.5, 8: 8.5}  # HQQ's measured cost; bitsandbytes about the same
 

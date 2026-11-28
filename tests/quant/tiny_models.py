@@ -66,3 +66,14 @@ def bnb_runs(device: str = "cpu") -> bool:
 
 
 needs_bnb = pytest.mark.skipif(not bnb_runs(), reason="bitsandbytes doesn't run on this machine (needs a GPU)")
+
+
+@pytest.fixture
+def offline_calibration(monkeypatch):
+    """GPTQ's calibration dataset, replaced by made-up prose, so GPTQ runs with no network."""
+    import random
+
+    rng = random.Random(0)
+    words = "river stone cloud engine garden letter window market signal harbor copper meadow lantern".split()
+    lines = [" ".join(rng.choice(words) for _ in range(rng.randint(8, 30))) + "." for _ in range(1500)]
+    monkeypatch.setattr("datasets.load_dataset", lambda *args, **kwargs: {"text": lines})

@@ -149,6 +149,11 @@ class TorchBackend:
         free_ram = psutil.virtual_memory().available
         free_gpu = torch.cuda.mem_get_info()[0] if self.device == "cuda" else free_ram
         size = format_params(n_params)
+        if self.method.name == "gptq":
+            from src.quant.methods.gptq import too_big_reason
+
+            if too_big_reason(n_params):
+                raise TooBigError(f"{model_id}: {too_big_reason(n_params)}")
         if self.streaming is None:
             self.streaming = plan["ram"] > free_ram or plan["original"] > free_gpu
         if self.streaming and self.method.restores_on_load:
@@ -222,7 +227,7 @@ class TorchBackend:
         from src.quant.module_swap import SwapRegistry
         from src.quant.weight_source import CheckpointWeightSource
 
-        self.compressed, self.tokenizer = self.method.load(model_id, self.base_nbits, self.device, self.dtype)
+        self.compressed, self.tokenizer = self._compress(model_id)
         adapter = self._adapter or self.adapter(model_id)
         # GPT-2-style parts are stored (in, out) in the checkpoint; the 3-bit model holds them as nn.Linear.
         transposed_paths = {p for p in adapter.candidates() if adapter.is_transposed(p)}
@@ -244,12 +249,21 @@ class TorchBackend:
                    for name, module in self.compressed.named_modules())
         return f" · {kept} layers kept at 16-bit (their shape doesn't divide by 64)" if kept else ""
 
+    def _compress(self, model_id: str, **kwargs):
+        """The method's (model, tokenizer); an overflow while calibrating (GPTQ) is a precision problem like
+        any other, so the run's bf16 retry applies to it."""
+        try:
+            return self.method.load(model_id, self.base_nbits, self.device, self.dtype, **kwargs)
+        except RuntimeError as error:
+            if type(error).__name__ == "OverflowInCalibration":
+                raise PrecisionError(str(error)) from error
+            raise
+
     def _build_streamed(self) -> None:
         from src.quant.module_swap import SwapRegistry
         from src.quant.weight_source import CheckpointWeightSource
 
-        self.compressed, tokenizer = self.method.load(self._model_id, self.base_nbits, self.device, self.dtype,
-                                                      streaming=True)
+        self.compressed, tokenizer = self._compress(self._model_id, streaming=True)
         self.tokenizer = self.tokenizer or tokenizer
         adapter = self._adapter or self.adapter(self._model_id)
         transposed_paths = {p for p in adapter.candidates() if adapter.is_transposed(p)}

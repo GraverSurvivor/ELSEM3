@@ -4,6 +4,7 @@
       README.md     what the repair does, its numbers, and the three commands (plus llama.cpp settings)
       fairgate.py   chat with the repaired model, serve it as an OpenAI-compatible API with a key, or save it
       patch.json    the repair itself (which parts, at which precision)
+      gptq.py       only for a GPTQ repair: the compression algorithm, which the script runs to rebuild it
 
 Most people don't need it: the Studio's Ship screen serves the repaired model as an API ("Use it now") or
 publishes it to Hugging Face ("Get the fixed model"). The kit is for running it on your own machine, offline:
@@ -24,6 +25,7 @@ KIT_FILES = Path(__file__).with_name("kit_files")  # shipped into the zip as it 
 SCRIPT = "fairgate.py"
 INSTALL = "pip install transformers hqq accelerate"
 INSTALL_BITSANDBYTES = "pip install transformers accelerate bitsandbytes"
+GPTQ_SOURCE = Path(__file__).parents[1] / "quant" / "gptq.py"  # shipped with a GPTQ repair
 
 
 def method_of(patch: dict) -> str:
@@ -31,7 +33,9 @@ def method_of(patch: dict) -> str:
 
 
 def install_line(patch: dict) -> str:
-    return INSTALL_BITSANDBYTES if method_of(patch).startswith("bnb") else INSTALL
+    if method_of(patch).startswith("bnb"):
+        return INSTALL_BITSANDBYTES
+    return INSTALL + " datasets" if method_of(patch) == "gptq" else INSTALL
 
 
 def method_note(patch: dict) -> str:
@@ -135,4 +139,6 @@ def build_kit(patch: dict, summary: dict, llama_lines: list[str], out_zip: Path)
         kit.writestr("README.md", readme(patch, summary, [line for line in llama_lines if not line.startswith("#")]))
         kit.writestr(SCRIPT, (KIT_FILES / SCRIPT).read_text(encoding="utf-8"))
         kit.writestr("patch.json", json.dumps(patch, indent=2) + "\n")
+        if method_of(patch) == "gptq":
+            kit.writestr("gptq.py", GPTQ_SOURCE.read_text(encoding="utf-8"))
     return out_zip

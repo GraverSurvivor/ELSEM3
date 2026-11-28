@@ -119,7 +119,7 @@ class FastRepairConfig:
     study: int = 0          # v2: also measure this many random parts question by question (compare_objectives)
     resume: bool = False    # v2: reuse the answers (and first look) a stopped run in the same folder saved
     max_restore: float = 0.10  # ...but never more than this share of the model's weights
-    method: str = "hqq"     # how the model is compressed: "hqq" or "rtn" (compare_methods says why others can't repair yet)
+    method: str = "hqq"     # how the model is compressed: "hqq", "rtn" or "gptq" (compare_methods says why others can't repair)
     # (0 = no limit: only the tests and the pinned v1 comparison; the command line and the app refuse it)
 
     def __post_init__(self):
@@ -478,11 +478,20 @@ def run(config: FastRepairConfig, backend: Backend | None = None,
         if saved["dtype"] != "fp16":
             backend.use_dtype(saved["dtype"])
 
+    notes: list[str] = []  # what the run did differently, said on the card in the order it happened
     with events.stage_of("quantize", message=f"{method_label(config.method)} "
                                              f"{getattr(backend, 'base_nbits', config.base_nbits) or 3}-bit"):
-        events.done(message=backend.load_compressed(config.model_id))
+        try:
+            message = backend.load_compressed(config.model_id)
+        except PrecisionError:  # a method that calibrates (GPTQ) can overflow while compressing
+            if not (v2 and getattr(backend, "dtype", None) == "fp16" and backend.can_use_bf16()):
+                raise
+            notes.append("its numbers overflow at fp16, so every model here was run in bf16")
+            events.progress(0, 1, "The numbers overflow at fp16: compressing again in bf16...", force=True)
+            backend.use_dtype("bf16")
+            message = backend.load_compressed(config.model_id)
+        events.done(message=message)
 
-    notes: list[str] = []  # what the run did differently, said on the card in the order it happened
     prompt_style = "plain"
 
     def final_rotated() -> list:
@@ -1191,8 +1200,13 @@ def make_patch(config, adapter, kept, engine, used_bits: int = 3, module_bits: d
     from src.attribution.patch import Patch
 
     is_phi = adapter.arch == "phi3" and adapter.n_layers == 32
+    base = {"method": config.method, "nbits": used_bits, "group_size": 64, "compute_dtype": dtype}
+    if config.method == "gptq":  # what a rebuild needs to calibrate the same way
+        from src.quant.gptq import CALIBRATION
+
+        base["calibration"] = {**CALIBRATION, "layers_path": adapter.layers_path}
     return Patch(name=f"fast_repair_{config.mode}", modules=tuple(kept), nbits=config.nbits,
-                 base={"method": config.method, "nbits": used_bits, "group_size": 64, "compute_dtype": dtype},
+                 base=base,
                  source={"kind": "search", "engine": engine, "mode": config.mode, "questions": config.questions,
                          "seed": config.seed},
                  model_id=config.model_id,
@@ -1225,7 +1239,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-until-fair", action="store_true",
                         help="keep only the scan's parts; don't restore more until the model is as fair as the original")
     parser.add_argument("--method", default="hqq",
-                        help="how to compress: hqq (the project's method) or rtn (plain rounding); "
+                        help="how to compress: hqq (the project's method), rtn (plain rounding) or gptq; "
                              "python -m src.product.compare_methods ranks them")
     parser.add_argument("--base-nbits", choices=("auto", "3", "4"), default="auto",
                         help="compress to 3 or 4 bits; auto = 3, or 4 if 3-bit wrecks the model")

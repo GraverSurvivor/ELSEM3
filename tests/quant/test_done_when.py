@@ -19,11 +19,12 @@ from src.quant.methods import get_method  # noqa: E402
 from src.quant.module_swap import SwapRegistry, get_module_by_path  # noqa: E402
 from src.quant.repaired import load_repaired  # noqa: E402
 from src.quant.weight_source import CheckpointWeightSource  # noqa: E402
-from tests.quant.tiny_models import needs_bnb, save_tiny  # noqa: E402
+from tests.quant.tiny_models import needs_bnb, offline_calibration, save_tiny  # noqa: E402, F401
 
 PARTS = {"qwen2": ["model.layers.0.self_attn.q_proj", "model.layers.1.mlp.down_proj"],
          "gpt2": ["transformer.h.0.attn.c_attn", "transformer.h.1.mlp.c_proj"]}
 CASES = [pytest.param("hqq", 3, 8, id="hqq"), pytest.param("rtn", 3, 8, id="rtn"),
+         pytest.param("gptq", 3, 8, id="gptq"),
          pytest.param("bnb_nf4", 4, 16, id="bnb_nf4", marks=needs_bnb),
          pytest.param("bnb_int8", 8, 16, id="bnb_int8", marks=needs_bnb)]
 
@@ -41,7 +42,8 @@ def logits(model, tok):
 
 
 @pytest.mark.parametrize("method_name, base_bits, bits", CASES)
-def test_compress_repair_two_parts_save_and_load_is_identical(tiny, tmp_path, method_name, base_bits, bits):
+def test_compress_repair_two_parts_save_and_load_is_identical(tiny, tmp_path, offline_calibration, method_name,
+                                                              base_bits, bits):
     kind, folder, tok = tiny
     parts, method = PARTS[kind], get_method(method_name)
     model, _ = method.load(str(folder), base_bits, "cpu", "fp16")

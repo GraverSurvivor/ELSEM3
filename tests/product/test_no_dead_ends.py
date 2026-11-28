@@ -120,6 +120,28 @@ def test_a_model_that_overflows_fp16_is_run_again_in_bf16_everywhere(tmp_path, v
     assert all(dtype == "bf16" for _, _, dtype in after)
 
 
+class Calibrating(Backend):
+    """Overflows at fp16 while compressing, as GPTQ's calibration can."""
+
+    def load_compressed(self, model_id):
+        if self.dtype == "fp16":
+            raise PrecisionError("model.layers.1.mlp.down_proj: the numbers overflow while calibrating (needs bf16)")
+        return super().load_compressed(model_id)
+
+
+def test_an_overflow_while_compressing_is_rerun_in_bf16(tmp_path):
+    backend = Calibrating(fixes((Q[0],), (Q[1],)))
+    report, _ = repair(tmp_path, backend)
+    assert report["outcome"] == "repaired" and report["compute_dtype"] == "bf16"
+    assert "bf16" in report["precision_note"]
+    assert all(dtype == "bf16" for _, _, dtype in backend.loads)  # the original too
+
+
+def test_an_overflow_while_compressing_stops_a_t4_with_the_reason(tmp_path):
+    with pytest.raises(PrecisionError, match="calibrating"):
+        repair(tmp_path, Calibrating(fixes((Q[0],)), fast_bf16=False))
+
+
 def test_on_a_t4_an_overflow_still_stops_with_a_plain_reason(tmp_path):
     with pytest.raises(PrecisionError):
         repair(tmp_path, Backend(fixes((Q[0],)), overflow="original", fast_bf16=False))

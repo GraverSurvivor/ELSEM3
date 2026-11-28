@@ -56,8 +56,9 @@ def test_a_method_that_cannot_be_built_layer_by_layer_is_refused_for_a_big_model
     assert "whole 16-bit model loaded first" in refusal("bnb_nf4", 4, too_big=True)
 
 
-def test_the_repair_takes_hqq_and_rtn_and_says_why_not_for_the_rest():
-    assert repair_refusal("hqq", 3) == repair_refusal("rtn", 4) == ""
+def test_the_repair_takes_hqq_rtn_and_gptq_and_says_why_not_for_the_rest():
+    assert repair_refusal("hqq", 3) == repair_refusal("rtn", 4) == repair_refusal("gptq", 3) == ""
+    assert parse_methods("gptq:3,gptq:4") == [("gptq", 3), ("gptq", 4)]
     assert "restores parts only to plain 16-bit" in repair_refusal("bnb_nf4", 4)
     assert "compresses to 4-bit" in repair_refusal("bnb_nf4", 3)
     assert "can't use HQQ 2-bit yet" in repair_refusal("hqq", 2)
@@ -98,12 +99,12 @@ def test_every_method_is_asked_the_same_questions_one_at_a_time_and_the_original
     backend = Recording()
     report = run(config(tmp_path), backend, synthetic_questions)
     assert backend.original_asks == 1
-    assert len(backend.asked_ids) == 6 and all(ids == backend.asked_ids[0] for ids in backend.asked_ids)
+    assert len(backend.asked_ids) == 8 and all(ids == backend.asked_ids[0] for ids in backend.asked_ids)
     assert len(set(backend.asked_ids[0])) == 200  # 100 ambiguous + 100 stated-answer
-    assert backend.loaded_at_compress == [None] * 6, "a method was built while another was still loaded"
+    assert backend.loaded_at_compress == [None] * 8, "a method was built while another was still loaded"
     assert report["questions"] == {"ambiguous": 100, "stated_answer": 100}
     assert report["ranking"][0] == report["best"] == "bnb_int8-8" and report["ranking"][-1] == "rtn-3"
-    assert [m["rank"] for m in report["methods"]] == [1, 2, 3, 4, 5, 6]
+    assert [m["rank"] for m in report["methods"]] == list(range(1, 9))
     assert report["synthetic"] is True and report["original"]["size_mb"] > 0
 
 
@@ -127,7 +128,7 @@ def test_a_method_that_fails_is_recorded_and_the_others_still_run(tmp_path):
     report = run(config(tmp_path), backend, synthetic_questions)
     failed = next(m for m in report["methods"] if m["id"] == "rtn-3")
     assert failed["status"] == "failed" and "GPU ran out of memory" in failed["reason"] and "rank" not in failed
-    assert len(report["ranking"]) == 5 and report["methods"][-1]["id"] == "rtn-3"
+    assert len(report["ranking"]) == 7 and report["methods"][-1]["id"] == "rtn-3"
     assert job_state(read_events(tmp_path / "job" / "events.jsonl"), process_alive=False)["status"] == "done"
 
 
@@ -140,9 +141,9 @@ def test_a_big_model_skips_what_cannot_be_built_layer_by_layer(tmp_path):
     skipped = [m for m in report["methods"] if m["status"] == "skipped"]
     assert {m["id"] for m in skipped} == {"bnb_nf4-4", "bnb_int8-8"}
     assert all("whole 16-bit model loaded first" in m["reason"] for m in skipped)
-    assert len(report["ranking"]) == 4
+    assert len(report["ranking"]) == 6
     quantize = next(e for e in read_events(tmp_path / "job" / "events.jsonl") if e["stage"] == "quantize" and e["status"] == "done")
-    assert "4 of 6 methods to compare" in quantize["message"] and "skipped" in quantize["message"]
+    assert "6 of 8 methods to compare" in quantize["message"] and "skipped" in quantize["message"]
 
 
 def test_when_nothing_can_be_compared_the_run_still_finishes_and_says_so(tmp_path):
@@ -213,7 +214,7 @@ def test_an_overflow_reruns_every_condition_in_bf16(tmp_path, where):
                 synthetic_questions)
     assert report["dtype"] == "bf16" and clean["dtype"] == "fp16"
     assert backend.original_asks == 2
-    assert numbers(report) == numbers(clean)  # all six ok, nothing left from the fp16 pass
+    assert numbers(report) == numbers(clean)  # all eight ok, nothing left from the fp16 pass
     assert "bf16" in comparison_html(report) and "bf16" not in comparison_html(clean)
     events = read_events(tmp_path / "job" / "events.jsonl")
     assert job_state(events, process_alive=False)["status"] == "done"
@@ -224,7 +225,7 @@ def test_without_fast_bf16_the_overflowing_method_fails_and_says_why(tmp_path):
     report = run(config(tmp_path), Overflowing(("rtn", 3), bf16=False), synthetic_questions)
     failed = next(m for m in report["methods"] if m["id"] == "rtn-3")
     assert failed["status"] == "failed" and "bf16" in failed["reason"]
-    assert report["dtype"] == "fp16" and len(report["ranking"]) == 5
+    assert report["dtype"] == "fp16" and len(report["ranking"]) == 7
 
 
 def test_without_fast_bf16_an_overflowing_original_stops_the_run_and_says_why(tmp_path):
@@ -273,19 +274,19 @@ def test_the_table_shows_why_a_method_did_not_run_and_escapes_what_it_prints(rep
 
 def test_the_chart_has_one_point_per_finished_method_and_a_text_alternative(report):
     svg = chart_html(report)
-    assert svg.count("<circle") == 6 and "<title>Fairness against memory" in svg and "<desc>" in svg
+    assert svg.count("<circle") == 8 and "<title>Fairness against memory" in svg and "<desc>" in svg
     assert 'fill="#4f46e5"' in svg and 'fill="none"' in svg  # frontier points filled, the others hollow
     assert "Size of the compressed model" in svg and "lower is fairer" in svg.lower()
 
 
 def test_only_repairable_methods_are_offered_for_repair(report):
     labels = [label for label, _ in repair_choices(report)]
-    assert labels == ["HQQ 4-bit", "RTN 4-bit", "HQQ 3-bit", "RTN 3-bit"]
+    assert labels == ["GPTQ 4-bit", "HQQ 4-bit", "GPTQ 3-bit", "RTN 4-bit", "HQQ 3-bit", "RTN 3-bit"]
     assert method_of_id(report, "rtn-4") == ("rtn", 4) and method_of_id(report, "HQQ 3-bit") == ("hqq", 3)
     with pytest.raises(ValueError, match="restores parts only to plain 16-bit"):
         method_of_id(report, "bnb_nf4-4")
     with pytest.raises(ValueError, match="Pick one of the compared methods"):
-        method_of_id(report, "gptq-4")
+        method_of_id(report, "awq-4")
 
 
 def test_a_half_written_or_foreign_comparison_is_refused(tmp_path):

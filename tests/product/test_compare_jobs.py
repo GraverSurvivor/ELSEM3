@@ -137,7 +137,7 @@ def test_repair_with_this_method_starts_a_repair_of_the_compared_model(tmp_path,
     with pytest.raises(ValueError, match="restores parts only to plain 16-bit"):
         studio.repair_from_comparison(runner, "bnb_nf4-4", "fast", 0.10)
     with pytest.raises(ValueError, match="Pick one of the compared methods"):
-        studio.repair_from_comparison(runner, "gptq-4", "fast", 0.10)
+        studio.repair_from_comparison(runner, "awq-4", "fast", 0.10)
     repair = studio.repair_from_comparison(runner, "rtn-4", byom.MODES["fast"], 0.10)
     try:
         info = runner.job_info(repair)
