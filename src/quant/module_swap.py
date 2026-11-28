@@ -126,6 +126,17 @@ def promote_module(
     set_module_by_path(model, path, promoted)
 
 
+def _as_conv1d(linear: nn.Linear) -> nn.Module:
+    """The same layer as transformers' `Conv1D`, which stores its weight (in, out)."""
+    from transformers.pytorch_utils import Conv1D
+
+    part = Conv1D(linear.out_features, linear.in_features)
+    part.weight = nn.Parameter(linear.weight.data.t().contiguous(), requires_grad=False)
+    bias = linear.bias.data if linear.bias is not None else linear.weight.data.new_zeros(linear.out_features)
+    part.bias = nn.Parameter(bias, requires_grad=False)
+    return part
+
+
 def _bnb_tensors(value, _seen: set[int] | None = None) -> Iterator[torch.Tensor]:
     """Every tensor inside a bitsandbytes state object (QuantState and its nested second-level state,
     int8's matmul state), found by walking its attributes. Other objects are not entered."""
@@ -262,9 +273,13 @@ class SwapRegistry:
             self._baseline_nbytes[path] = self.method.nbytes(current)
 
         linear = self.weight_source.get_linear(path, dtype=self.compute_dtype)
-        set_module_by_path(
-            self.model, path, self.method.restore(linear, nbits, self.device, self.compute_dtype)
-        )
+        part = self.method.restore(linear, nbits, self.device, self.compute_dtype)
+        transposed = getattr(self.weight_source, "transposed", None)
+        if self.method.restores_on_load and transposed is not None and transposed(path):
+            # A part named at load time stays GPT-2's own `Conv1D` in the model that ships; a plain Linear here
+            # would round differently, so the model measured wouldn't be the model rebuilt from the patch.
+            part = _as_conv1d(part)
+        set_module_by_path(self.model, path, part)
 
     def _restore(self, path: str, previous: nn.Module) -> None:
         set_module_by_path(self.model, path, previous)

@@ -238,7 +238,7 @@ class TorchBackend:
         """Says how many layers an HQQ-format model left 16-bit because their shape can't be packed."""
         import torch.nn as nn
 
-        if self.method.restores_on_load:
+        if self.method.restores_on_load or self.compressed is None:
             return ""
         kept = sum(type(module) is nn.Linear and not name.endswith("lm_head")
                    for name, module in self.compressed.named_modules())

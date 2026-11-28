@@ -229,7 +229,8 @@ For the whole chain (patch -> kit -> publish -> backend, any method) run, on the
 !pip install -q bitsandbytes
 !python -m pytest tests/quant tests/product/test_methods_chain.py tests/product/test_hub_publish.py -q -rs
 ```
-Nothing in `test_bnb.py`, `test_repaired.py` or `test_methods_chain.py` should be skipped there.
+Nothing in `test_bnb.py`, `test_repaired.py`, `test_methods_chain.py` or `test_done_when.py` (every method on tiny
+Qwen2 and GPT-2: compress, repair two parts, save, load, identical logits) should be skipped there.
 
 ## Compare methods: the GPU runs (Person 4)
 After the usual clone and install on a T4 (and `check_reproduction` PASS), `pip install -q bitsandbytes`, then:
