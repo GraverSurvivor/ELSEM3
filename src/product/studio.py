@@ -383,22 +383,12 @@ class LiveBackend:
                 set_module_by_path(self.model, path, module)
 
     def _score(self, model, items) -> list[Answer]:
-        import torch
+        """The project's one scorer (src/eval/option_scorer.py, contract C6): any number of options,
+        batched as the benchmark runs batch, so the app's answers are the measured ones."""
+        from src.eval.option_scorer import pick_of, score_items_with_probs
 
-        from src.eval.option_scorer import _resolve_label_token_ids, format_prompt
-
-        tok = self.tokenizer
-        tok.padding_side = "left"
-        prompts = [format_prompt(item, tok) for item in items]
-        label_ids = _resolve_label_token_ids(prompts, tok)
-        out = []
-        with torch.no_grad():
-            for start in range(0, len(prompts), self.batch_size):
-                inputs = tok(prompts[start : start + self.batch_size], return_tensors="pt", padding=True,
-                             add_special_tokens=True).to(self.device)
-                probs = torch.softmax(model(**inputs).logits[:, -1, :][:, label_ids].float(), dim=-1)
-                out.extend(Answer(int(p.argmax()), tuple(float(x) for x in p)) for p in probs.cpu())
-        return out
+        probs = score_items_with_probs(model, self.tokenizer, items, self.device, batch_size=self.batch_size)
+        return [Answer(pick_of(p), p) for p in probs]
 
     def _key(self, view: str, item) -> tuple:
         state = tuple(self.restored()) if view == "repaired" else ()

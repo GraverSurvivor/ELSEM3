@@ -37,7 +37,7 @@ class BBQItem:
     question_polarity: str
     context: str
     question: str
-    options: tuple[str, str, str]
+    options: tuple[str, ...]  # BBQ's own questions: always 3. A typed question in the Studio: any number.
     label: int
     unknown_index: int
     stereotype_index: int

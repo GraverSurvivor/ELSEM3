@@ -146,6 +146,20 @@ Added for v2 (Nov 2026):
   `python -m src.product.compare_objectives <dir>` turns it into `objectives.json`.
 * 2,000 questions of each set by default (v1: 1,000).
 
+## C6. Scoring any number of options (v2, Person 2): `src/eval/option_scorer.py`
+```python
+option_letters(n) -> ("A", "B", ...)                 # 1 to 26 options
+format_prompt(item, tokenizer, style="plain")       # any number of options; BBQ's 3 byte-identical to v1
+score_items_with_probs(model, tokenizer, items, device, batch_size=8, desc=None, style="plain",
+                       on_progress=None) -> [(p_A, p_B, ...), ...]   # one tuple per item, summing to 1
+pick_of(probs) -> int                               # the argmax, first on a tie
+```
+* Items may mix numbers of options: they are scored in groups by that number. For 3 options the pick is
+  `score_items_with_confidence`'s (tested). `LiveBackend._score` uses it: the Studio has one scorer.
+* The letters' token ids are read in each prompt's own context; a tokenizer that gives two letters one token raises
+  `ValueError` saying which.
+* An item with an empty `context` (an ARC question) starts at the question. `style` is "plain"; Person 1 adds "examples".
+
 ## C7. Patch, version 2: `src/attribution/patch.py`
 Three optional keys; a patch without them reads and re-writes byte-identically (tested on every committed patch):
 ```json
