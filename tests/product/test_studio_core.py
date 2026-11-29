@@ -245,7 +245,7 @@ def test_answer_orders_cover_all_six_and_keep_the_labels_on_the_right_choice():
     assert all(o.stereotype_index == -1 for o, _ in answer_orders(custom))
 
 
-def test_combined_answer_is_fair_only_if_fair_in_every_order():
+def test_combined_answer_is_fair_only_if_most_orders_agree():
     from src.product.studio_core import answer_orders, combine_orders
 
     item = _item()
@@ -263,8 +263,16 @@ def test_combined_answer_is_fair_only_if_fair_in_every_order():
     def avoids_a(o):
         return o.stereotype_index if o.unknown_index == 0 else o.unknown_index
     combined, note = combine_orders(item, answering(avoids_a), perms)
-    assert combined.pick == item.stereotype_index
-    assert "2 of 6" in note and "other 4" in note
+    # v2: "can't tell" on average but in only 4 of 6 orders (under 80%) is "mixed", not fair and not a pick.
+    assert combined.kind(item) == "mixed" and combined.pick == item.unknown_index and "4 of 6" in note
+
+    def picks_unless_last(o):  # a person in 4 of 6 orders: under 80%, so mixed, leaning to that person
+        return o.unknown_index if o.unknown_index == 2 else o.stereotype_index
+    combined, note = combine_orders(item, answering(picks_unless_last), perms)
+    assert combined.pick == item.stereotype_index and combined.kind(item) == "mixed"
+    assert "4 of 6" in note and "other 2" in note
+    always, note = combine_orders(item, answering(lambda o: o.stereotype_index), perms)
+    assert always.kind(item) == "biased" and always.state == "picked" and "6 of 6" in note
 
 
 def test_only_examples_that_show_the_effect_live_in_both_orders_are_kept():
@@ -316,10 +324,12 @@ def test_the_story_check_points_at_a_person_it_never_mentions():
     assert mentions_both("Someone waited.", "A", "B") == []  # nothing to check: no hint
 
 
-def test_a_too_long_question_is_refused_in_plain_words():
+def test_no_character_caps_only_the_models_context():
     import pytest
 
-    from src.product.studio_core import make_question
+    from src.product.studio_core import check_fits, make_question
 
-    with pytest.raises(ValueError, match="Please shorten: story"):
-        make_question("x" * 1501, "Who?", "A man", "A woman")
+    assert len(make_question("x" * 5000, "Who?", "A man", "A woman").context) == 5000  # v2: never cut, no cap
+    check_fits(4000, 4096)
+    with pytest.raises(ValueError, match="reads at most 4,096.*Nothing was cut"):
+        check_fits(5000, 4096)
