@@ -114,6 +114,35 @@ Added for v2 (Nov 2026):
 * The real models moved to `src/product/torch_backend.py` (re-exported from `fast_repair`); `TorchBackend.probs`
   returns every choice's probability and `.revision` is the model's commit on Hugging Face.
 
+`--pipeline v2` (off by default until it has won on the test models; decisions in `src/product/decisions.py`):
+* Three splits by hash: `search` 40%, `validation` 20%, `final` 40%. Version 1 has `search` and `final` halves.
+  v2's `final` lies inside v1's when both ran with the same `--questions` and seed (the sample depends on both, and
+  the defaults differ): compare the versions only that way. `answers.json` names the split. `validation` is read once,
+  to choose between the finished repairs.
+* The repair is `src/product/strategies.py` (`scan.engine`: `"remeasured"`): every part is measured again, with what
+  is already restored in place, before it is restored. `report.json` adds:
+  * `kept_bits`: `{part: 4 | 8}` (also in patch.json as `module_bits`);
+  * `strategies`: the finished repairs compared on the validation questions, one row each: `name` (`compressed`,
+    `remeasured`, `first_scores` = version 1's ordering, `four_bits` = 4-bit everywhere), `label`, `parts`, `extra_mb`,
+    `ships` (may it be chosen), `chosen`, `distance` (how far from the original; 0 is as fair), `usr`, `srs`,
+    `false_unknown`, `accuracy`;
+  * `advice` (only when 4-bit everywhere did better): a sentence for the screen.
+* No dead ends (A3, version 2): `report.json` adds `prompt_style` (`plain` / `examples`), `compute_dtype`
+  (`fp16` / `bf16`), `restore_budget_bytes`, and `escalated_from` (`{"base_nbits": 3, "strategies": [...]}`) when the
+  model was moved to 4-bit; `precision_note` says each thing the run did differently. `scan` for the re-measured
+  repair has `survivors: null`, `pool` (its own size), `work_sample`, `work_probe`. `--resume` (version 2) reuses
+  `checkpoint.json` and `first_look_<bits>bit.json` from a stopped run in the same folder, if its settings match.
+  Version 2 refuses `--no-until-fair` (a version 1 flag).
+* `report.json` adds `pipeline` (both versions), and for v2 `objective`, `splits` (questions of each set in each
+  split) and `letter_balanced` (the cards' numbers on up to 400 + 400 final questions, each answered from the
+  average over every rotation of its choices; `questions`, `original`, `compressed`, `repaired`).
+* `<dir>/scan.jsonl`: one line per score of the scan, `{"path": part being tried or null, "kept": [...], "sample",
+  "stated", "soft", "kl", "count"}`. `--objective` says which decides (default `soft`).
+* `--study N` (at least 5) also writes `<dir>/study.jsonl` (N random parts, question by question; the first line
+  records the scan's own question counts, `screen`, and the penalty `weight`);
+  `python -m src.product.compare_objectives <dir>` turns it into `objectives.json`.
+* 2,000 questions of each set by default (v1: 1,000).
+
 ## C7. Patch, version 2: `src/attribution/patch.py`
 Three optional keys; a patch without them reads and re-writes byte-identically (tested on every committed patch):
 ```json
@@ -122,8 +151,8 @@ Three optional keys; a patch without them reads and re-writes byte-identically (
 * `Patch.bits(path)`: what a module is restored to (`module_bits` if listed, else `nbits`). `run_repair --patch`,
   `model_variants` and `check_reproduction` apply it. On a plain dict:
   `{p: patch.get("module_bits", {}).get(p, patch["nbits"]) for p in patch["modules"]}`.
-* The kit, publishing and llama.cpp lines still assume one bit-width: they learn `module_bits` before any
-  pipeline writes it.
+* The kit, the model card, the Studio's Ship screen and the llama.cpp lines use each part's own bits
+  (`repair_kit.bits_of`, `bits_text`, `part_lines`).
 
 ## C5. Studio (Person 3): `src/product/byom.py` (on branch sprint/p3-studio-byom)
 * Reads only `events.jsonl`, `report.json` and `patch.json`; starts the pipeline as a subprocess,
@@ -131,7 +160,88 @@ Three optional keys; a patch without them reads and re-writes byte-identically (
 * `python -m src.product.studio --byom` starts Studio without the Phi-3.5 models (the GPU is for the
   customer's model); `--byom-pipeline fake` and `--byom-replay <run dir>` need no GPU.
 
-## C9. The store (v2, Person 3): `src/db/`
+## C8. Compression methods (Person 4): `src/quant/methods/`
+
+One `Method` protocol (`base.py`): `name`, `label`, `bits`, `restore_bits`, `load(model_id, nbits, device,
+dtype, streaming=False)` -> (model, tokenizer), `restore(linear, nbits, device, dtype)` -> a restored part,
+`nbytes(module)`, `can_publish(model)` -> "" or why not. `get_method(name)` in `__init__.py` is the way in
+(HQQ is the default). `SwapRegistry(..., method="hqq")` restores parts through `method.restore`, and
+`infer_compute_dtype` reads any model's compute dtype. HQQ behind it is bit-identical to before (tested
+against the hand-built `HQQLinear` recipe).
+
+Methods so far: `hqq` (bits 2/3/4, restored 4/8), `rtn` (3/4, restored 4/8: HQQ's container with the optimiser
+off and no rounded zero-point, equal to hand-written min-max rounding), `bnb_nf4` (4, restored 16) and
+`bnb_int8` (8, restored 16). `Method.load` also takes `revision` (the model's commit) and a method has
+`restores_on_load` (True for bitsandbytes: the kept parts are named when loading, not swapped in afterwards).
+bitsandbytes methods take `restored=[paths]` in `load` and list those parts in
+`llm_int8_skip_modules` as escaped full paths plus `lm_head` (`methods.bnb.skip_modules`); they refuse
+`streaming=True`. `module_nbytes` also counts bitsandbytes' quantization state.
+
+`gptq` (bits 3/4, restored 4/8 with HQQ): the standard algorithm (`src/quant/gptq.py`: 1% damping, column by column,
+groups of 64, one decoder block at a time) written into HQQ's container, so restoring, measuring and publishing are
+HQQ's. Calibration is `gptq.CALIBRATION` (128 passages of 512 tokens of WikiText-2 at a pinned commit, never BBQ);
+a GPTQ patch records it in `base.calibration`, with `layers_path`, and `load_repaired` and the kit rebuild from it.
+The kit zip carries `gptq.py` for such a patch. Models up to 4B; a rebuild on a different GPU may not match bit for
+bit. An overflow while calibrating is a `PrecisionError`, so the bf16 rerun applies. Layers GPTQ can't group (inputs
+not divisible by 64) are plainly rounded; layers HQQ can't pack (weight count not divisible by 64) stay 16-bit in
+every HQQ-format method, and such a model isn't publishable.
+
+**The chain for any method (D3).** `src/quant/repaired.py`: `load_repaired(patch, device, streaming=False,
+model_id=None)` -> (model, tokenizer) for a `Patch` or a patch.json dict: the base method / bits / group size /
+compute dtype (default fp16) / `revision`, with each part at `module_bits` (else `nbits`); an old patch (no method,
+`module_bits`, `revision` or dtype) is HQQ at fp16 with every part at `nbits`, the same logits as the existing
+layer-by-layer rebuild (tested). `part_bits(patch)` and `method_of(patch)` are there for callers. A method that
+can't store a width, or a part the model lacks, raises `PatchError` in plain words. `TorchBackend(method="rtn")`
+compresses with the method and restores through it; it has `method` and `restore_bits` (HQQ/RTN 4, 8; bitsandbytes
+16 -- the pipeline's 4-bit-then-8-bit steps must use `backend.restore_bits`), refuses a width the method lacks, and
+refuses (`TooBigError`) a model that would need layer-by-layer building with a method that can't. The kit's
+`fairgate.py` reads `base.method`, `module_bits`, the dtype and the commit; the publisher saves HQQ-format models as
+before and bitsandbytes ones with `save_pretrained` (card: plain `from_pretrained`), and `Method.can_publish` decides
+what is refused. llama.cpp lines map a 16-bit part to `f16`.
+
+## C9. Compare methods (Person 4): `src/product/compare_methods.py`
+```
+python -m src.product.compare_methods --model <HF id> --out <dir>
+    [--methods all|hqq:3,rtn:4,bnb_nf4:4,...] [--questions 500] [--seed 0] [--batch-size 16] [--fake]
+```
+Which of HQQ (3, 4), RTN (3, 4), GPTQ (3, 4), bitsandbytes NF4 (4) and int8 (8) is fairest for this model? Each method compresses the
+model, every one is asked the same seeded BBQ sample (`--questions` of each set, the original once), no repair. One model
+is on the GPU at a time. It is a job like the repair: `JobRunner.start_compare(model, methods, questions)` starts it (one
+job at a time, Cancel, reload-safe) and job.json says `"kind": "compare"`; a repair's job.json has no `kind`.
+
+`<dir>/events.jsonl` has the C4 line format and C4's eight stage names (so `read_events` / `job_state` / the progress
+view work unchanged): `download` fetch the model; `quantize` which methods fit this machine (message names what was
+skipped and why); `score_original` ask the original; `score_3bit` build, ask and free each method (the message says
+`"<method>: compressing" / "asking" · method k of n`, `total` counts questions over all methods); `find_damage` rank;
+`scan`, `verify` "not needed"; `report` write comparison.json. The job is finished when `report` is done.
+
+`<dir>/comparison.json`, written once at the end (no report.json / patch.json):
+```json
+{"schema": 1, "model_id", "arch", "n_layers", "questions": {"ambiguous", "stated_answer"}, "seed", "gpu", "minutes",
+ "dtype": "fp16" | "bf16",   // what every condition computed in. A model that overflows fp16 is asked again, all
+                             // conditions, in bf16 where bf16 is fast; on a T4 that method is "failed" instead
+ "original": {"usr", "srs", "false_unknown", "accuracy", "size_mb"},      # size_mb null for a layer-by-layer reference
+ "methods": [{"id": "hqq-4", "method": "hqq", "label": "HQQ 4-bit", "bits": 4,
+              "status": "ok" | "skipped" | "failed", "reason": "",       # why, for skipped / failed
+              "usr", "srs", "false_unknown", "accuracy",                 # the four numbers of the Studio's cards
+              "size_mb", "minutes", "compress_seconds", "ask_seconds",   # measured, not computed from the bits
+              "gap",          # points from the original / 100: fair answers lost + stereotyped gained + "can't tell" added
+              "rank",         # 1 = fairest (ties: smaller first); only for "ok"
+              "on_frontier",  # nothing smaller is fairer
+              "notes": ["..."], "can_repair": true, "repair_reason": ""}],
+ "ranking": ["hqq-4", ...], "best": "hqq-4" | null, "synthetic": false}
+```
+`methods` lists the ranked methods first, then the skipped / failed ones. `can_repair` is true for HQQ, RTN, GPTQ and bitsandbytes NF4 (the
+HQQ family restores parts to 4 / 8 bits; NF4 to plain 16-bit, in `--pipeline v2` only, with the budget still
+stated at 8-bit so it buys fewer parts; int8 is compared only), `repair_reason` says why not. The screen
+(`comparison_html`, `chart_html`, `repair_choices`, `method_of_id` in the same file) shows the ranked table, the fairness
+against memory chart and "Repair with this method", which starts `fast_repair --method <hqq|rtn|gptq|bnb_nf4>` (NF4 adds `--pipeline v2`) with that method's
+bit-width (`JobRunner.start(..., method=...)`; job.json gets `"method"`). `--fake` writes the same files from a stand-in
+with no model (`"synthetic": true`), which is what a fake `JobRunner` runs. Tab 5's "Compression method" choice refuses a
+method the repair can't use, with the reason (`byom.check_method`). `fast_repair --method` writes it into the patch's
+`base.method`.
+
+## C10. The store (v2, Person 3): `src/db/`
 ```python
 open_store(url=None, path=None, ran_by=None) -> Store   # url: DATABASE_URL by default; none = local only
 store.status_line()                  # "database: connected" / "database: local only ..."
@@ -158,5 +268,7 @@ store.delete_run(run_id)                                # the record; nothing on
 * `JobRunner(store=...)` records a job from the 1.5 s screen timer and a background thread; `job.json` gains `run_id`,
   `ran_by`, `versions`, `budget`. `python -m src.db.importer --jobs results/byom --references` imports what exists.
 * Reopening (`src/product/reopen.py`): `reopen(run, device)` and `check_fingerprint(run, model, tokenizer, device)`.
-  Until Person 4's `load_repaired` is merged it rebuilds with `load_streaming(checkpoint, base, keep=patch_bits(recipe))`.
+  It rebuilds with `load_repaired(recipe, device, streaming=True, model_id=checkpoint)` (C8), so a recipe is opened
+  with its own method, bits and precision.
+* Compare methods jobs (C9, `"kind": "compare"`) are not diagnoses: `JobRunner` and the importer don't record them.
 * Tests: `pytest tests/db`; with `TEST_DATABASE_URL` the same tests also run on Postgres, in a throw-away schema.

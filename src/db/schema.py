@@ -1,4 +1,4 @@
-"""The database's tables (contract C9): every diagnosis, its numbers, its repair, and the Ask history.
+"""The database's tables (contract C10): every diagnosis, its numbers, its repair, and the Ask history.
 
 Records and links only, never model weights. One schema for SQLite (the local copy every screen reads)
 and Postgres (the shared one). Every row has a UUID string key, chosen by the writer, so the same row

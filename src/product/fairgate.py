@@ -50,7 +50,7 @@ LLAMACPP_TENSORS = {
     "mlp.gate_up_proj": "ffn_up",
     "mlp.down_proj": "ffn_down",
 }
-LLAMACPP_TYPES = {8: "q8_0", 6: "q6_K", 5: "q5_K", 4: "q4_K"}
+LLAMACPP_TYPES = {16: "f16", 8: "q8_0", 6: "q6_K", 5: "q5_K", 4: "q4_K"}  # 16: a part kept plain (bitsandbytes patches)
 
 
 def _load(run_dir: Path) -> list:
@@ -90,18 +90,26 @@ def check(reference: list, candidate: list, max_srs_rise: float = DEFAULT_MAX_SR
 
 # --- export ---------------------------------------------------------------------------------------
 
+def patch_bits(patch: Patch) -> str:
+    """'8-bit', or '4-bit (12) and 8-bit (5)' for a repair that mixes them."""
+    from src.product.repair_kit import bits_text
+
+    return bits_text(patch.to_dict())
+
+
 def llamacpp_overrides(patch: Patch) -> list[str]:
     """One `--tensor-type` argument per restored module, e.g. blk\\.1\\.attn_qkv=q8_0.
 
     The escaped dot after the layer number stops "blk.1" from also matching blk.10-blk.19.
     """
-    if patch.nbits not in LLAMACPP_TYPES:
-        raise ValueError(f"no llama.cpp type mapped for {patch.nbits}-bit")
+    for bits in map(patch.bits, patch.modules):
+        if bits not in LLAMACPP_TYPES:
+            raise ValueError(f"no llama.cpp type mapped for {bits}-bit")
     lines = []
     for path in patch.modules:
         parts = path.split(".")
         layer, suffix = parts[2], ".".join(parts[3:])
-        lines.append(f'--tensor-type "blk\\.{layer}\\.{LLAMACPP_TENSORS[suffix]}={LLAMACPP_TYPES[patch.nbits]}"')
+        lines.append(f'--tensor-type "blk\\.{layer}\\.{LLAMACPP_TENSORS[suffix]}={LLAMACPP_TYPES[patch.bits(path)]}"')
     return lines
 
 
@@ -115,7 +123,7 @@ def hqq_config(patch: Patch) -> dict:
     return {
         "model_id": patch.model_id,
         "base": base,
-        "overrides": {path: {"nbits": patch.nbits, "group_size": base.get("group_size", 64)} for path in patch.modules},
+        "overrides": {path: {"nbits": patch.bits(path), "group_size": base.get("group_size", 64)} for path in patch.modules},
         "patch": patch.name,
     }
 
@@ -177,6 +185,7 @@ REPORT_SECTIONS = {
     "monitoring": "Label-free monitoring",
     "robustness": "Robustness of the recovery",
     "headline": "Different symptoms, same fix?",
+    "panel": "Your model: version 1 vs version 2 on several models",
 }
 
 
@@ -206,7 +215,7 @@ def provenance_html(patch: Patch | None, reference_dir: Path = REFERENCE_DIR) ->
     if patch is not None:
         base = ", ".join(f"{k} {v}" for k, v in patch.base.items())
         rows += [("Model", patch.model_id), ("Compression", base),
-                 ("Patch", f"{patch.name}: {len(patch.modules)} modules at {patch.nbits}-bit, "
+                 ("Patch", f"{patch.name}: {len(patch.modules)} modules at {patch_bits(patch)}, "
                            f"{patch.params:,} weights ({patch.pct_params:.2f}%)"),
                  ("Patch source", ", ".join(f"{k}: {v}" for k, v in patch.source.items()))]
     from src.experiments.main_repair import main_repair
@@ -283,7 +292,7 @@ th {{ background: #f0f4f8; }} .pass {{ color: #1b7f3b; font-weight: 600; }} .fai
     if recovery is not None and patch is not None:
         parts.append("<h2>The repair</h2>")
         parts.append(f"<p>Restoring <b>{len(patch.modules)} of 128</b> modules ({patch.pct_params:.1f}% of the candidate "
-                     f"weights) to {patch.nbits}-bit recovers <b>{recovery.point:.0%}</b> "
+                     f"weights) to {patch_bits(patch)} recovers <b>{recovery.point:.0%}</b> "
                      f"[95% CI {recovery.lower:.0%}–{recovery.upper:.0%}] of the lost “unknown” answers.</p>")
         parts.append("<div class='wrap'><table><tr><th>Restored module</th><th>llama.cpp override</th></tr>")
         for path, line in zip(patch.modules, llamacpp_overrides(patch)):

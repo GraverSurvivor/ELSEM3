@@ -1,5 +1,5 @@
 """Tab 6, "My models": every run in the database as a table, a page, a comparison and a printable report.
-No Gradio and no GPU here: rows in, HTML out. Everything shown comes from the local copy (contract C9).
+No Gradio and no GPU here: rows in, HTML out. Everything shown comes from the local copy (contract C10).
 """
 
 from __future__ import annotations

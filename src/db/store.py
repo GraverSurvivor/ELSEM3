@@ -1,4 +1,4 @@
-"""The store (contract C9): what the Studio saves and reads.
+"""The store (contract C10): what the Studio saves and reads.
 
     store = open_store()                 # DATABASE_URL if set, else local only
     store.start_run(run_id, "Qwen/Qwen2.5-3B-Instruct", mode="fast")

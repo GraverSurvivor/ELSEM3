@@ -1,4 +1,4 @@
-"""The store (contract C9): the same tests on SQLite and, when TEST_DATABASE_URL is set, on Postgres."""
+"""The store (contract C10): the same tests on SQLite and, when TEST_DATABASE_URL is set, on Postgres."""
 
 import json
 import sqlite3

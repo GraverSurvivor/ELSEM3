@@ -63,12 +63,21 @@ def format_params(n: int) -> str:
 
 
 class TorchBackend:
-    """The real models: the original at fp16 and the HQQ 3-bit copy whose parts the scan swaps."""
+    """The real models: the original at fp16 and the compressed copy (HQQ 3-bit unless `method` says otherwise)
+    whose parts the scan swaps."""
 
-    def __init__(self, nbits: int = 8, batch_size: int = 16, device: str = "cuda", base_nbits: int = 3,
-                 streaming: bool | None = None):
-        base_nbits = base_nbits or 3  # automatic starts at 3-bit
+    def __init__(self, nbits: int = 8, batch_size: int = 16, device: str = "cuda", base_nbits: int | None = None,
+                 streaming: bool | None = None, method: str = "hqq"):
         import torch
+
+        from src.quant.methods import get_method
+
+        self.method = get_method(method)
+        if base_nbits and base_nbits not in self.method.bits:
+            raise ValueError(f"{self.method.label} compresses to {list(self.method.bits)} bits, not {base_nbits}.")
+        # automatic starts at 3-bit where the method has it, else at its first width (bitsandbytes: 4 or 8)
+        base_nbits = base_nbits or (3 if 3 in self.method.bits else self.method.bits[0])
+        self.restore_bits = self.method.restore_bits  # what a restored part can be: HQQ 4 / 8, bitsandbytes 16
 
         if device == "cuda" and not torch.cuda.is_available():
             raise RuntimeError("No GPU found. Fast Repair needs a CUDA GPU (e.g. a Colab T4).")
@@ -81,6 +90,45 @@ class TorchBackend:
         self.reference_bits = 16
         self._model_id = None
         self.revision = None  # the model's commit on Hugging Face, once downloaded
+        self.dtype = "fp16"   # every model of a run computes in this; "bf16" for models that overflow fp16
+
+    def can_use_bf16(self) -> bool:
+        """bf16 only where it runs at full speed: a T4 (compute capability 7.5) runs it about 6.5x slower,
+        which would turn a one-hour diagnosis into many hours (CLAUDE.md, "Precision")."""
+        import torch
+
+        return self.device != "cuda" or torch.cuda.get_device_capability()[0] >= 8
+
+    def use_dtype(self, dtype: str) -> None:
+        """Every model built from now on computes in `dtype`; load them again for it to apply."""
+        from src.eval.model_loader import DTYPES
+
+        if dtype not in DTYPES:
+            raise ValueError(f"unknown dtype {dtype!r}")
+        self.dtype = dtype
+
+    def _torch_dtype(self):
+        from src.eval.model_loader import DTYPES
+
+        return DTYPES[self.dtype]
+
+    def _smaller_batches(self, ask):
+        """`ask(batch_size)`, halving the batch while the GPU runs out of memory (long questions on a full
+        GPU), down to one question at a time. The smaller size is kept for the rest of the run."""
+        import gc
+
+        import torch
+
+        while True:
+            try:
+                return ask(self.batch_size)
+            except Exception as error:  # noqa: BLE001 -- only out-of-memory is retried
+                if "out of memory" not in str(error).lower() or self.batch_size == 1:
+                    raise
+                self.batch_size = max(1, self.batch_size // 2)
+                gc.collect()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
 
     def preflight(self, model_id: str) -> str:
         """Before downloading anything but config.json: does the model fit this machine? Counts the
@@ -101,8 +149,17 @@ class TorchBackend:
         free_ram = psutil.virtual_memory().available
         free_gpu = torch.cuda.mem_get_info()[0] if self.device == "cuda" else free_ram
         size = format_params(n_params)
+        if self.method.name == "gptq":
+            from src.quant.methods.gptq import too_big_reason
+
+            if too_big_reason(n_params):
+                raise TooBigError(f"{model_id}: {too_big_reason(n_params)}")
         if self.streaming is None:
             self.streaming = plan["ram"] > free_ram or plan["original"] > free_gpu
+        if self.streaming and self.method.restores_on_load:
+            raise TooBigError(
+                f"{model_id} has {size}, too big to hold as a 16-bit copy here, and {self.method.label} can't be built "
+                "layer by layer (it needs the whole 16-bit model loaded first). Choose HQQ or RTN for a model this size.")
         if self.streaming:
             # Layer by layer: system memory holds one layer; the GPU holds one copy at a time, the
             # largest being the 8-bit reference (and the repair, at most every part at 8-bit).
@@ -162,37 +219,57 @@ class TorchBackend:
         self._model_id = model_id
         if self.streaming and self.original is None and self.tokenizer is None:
             # Big model: the reference must answer first, alone on the GPU; this copy is built after it.
-            return f"HQQ {self.base_nbits}-bit, built layer by layer once the reference has answered"
+            return f"{self.method.label} {self.base_nbits}-bit, built layer by layer once the reference has answered"
         if self.streaming:
             self._build_streamed()
-            return f"HQQ {self.base_nbits}-bit, built layer by layer"
+            return f"{self.method.label} {self.base_nbits}-bit, built layer by layer{self._kept_note()}"
 
-        from src.quant.hqq_quantizer import load_hqq_3bit_model
         from src.quant.module_swap import SwapRegistry
         from src.quant.weight_source import CheckpointWeightSource
 
-        self.compressed, self.tokenizer = load_hqq_3bit_model(device=self.device, dtype="fp16", model_id=model_id,
-                                                              nbits=self.base_nbits)
+        self.compressed, self.tokenizer = self._compress(model_id)
         adapter = self._adapter or self.adapter(model_id)
         # GPT-2-style parts are stored (in, out) in the checkpoint; the 3-bit model holds them as nn.Linear.
         transposed_paths = {p for p in adapter.candidates() if adapter.is_transposed(p)}
         weights = CheckpointWeightSource(model_id, transposed=lambda path: path in transposed_paths)
-        self.registry = SwapRegistry(self.compressed, weights, device=self.device)
+        self.registry = SwapRegistry(self.compressed, weights, device=self.device, method=self.method)
         gc.collect()
         torch.cuda.empty_cache()
-        return f"HQQ {self.base_nbits}-bit, group 64, fp16 compute"
+        if self.method.name == "hqq":
+            return f"HQQ {self.base_nbits}-bit, group 64, {self.dtype} compute{self._kept_note()}"
+        return f"{self.method.label} {self.base_nbits}-bit, {self.dtype} compute{self._kept_note()}"
+
+    def _kept_note(self) -> str:
+        """Says how many layers an HQQ-format model left 16-bit because their shape can't be packed."""
+        import torch.nn as nn
+
+        if self.method.restores_on_load or self.compressed is None:
+            return ""
+        kept = sum(type(module) is nn.Linear and not name.endswith("lm_head")
+                   for name, module in self.compressed.named_modules())
+        return f" · {kept} layers kept at 16-bit (their shape doesn't divide by 64)" if kept else ""
+
+    def _compress(self, model_id: str, **kwargs):
+        """The method's (model, tokenizer); an overflow while calibrating (GPTQ) is a precision problem like
+        any other, so the run's bf16 retry applies to it."""
+        try:
+            return self.method.load(model_id, self.base_nbits, self.device, self.dtype, **kwargs)
+        except RuntimeError as error:
+            if type(error).__name__ == "OverflowInCalibration":
+                raise PrecisionError(str(error)) from error
+            raise
 
     def _build_streamed(self) -> None:
         from src.quant.module_swap import SwapRegistry
-        from src.quant.streaming import load_streaming
         from src.quant.weight_source import CheckpointWeightSource
 
-        self.compressed, tokenizer = load_streaming(self._model_id, self.base_nbits, device=self.device)
+        self.compressed, tokenizer = self._compress(self._model_id, streaming=True)
         self.tokenizer = self.tokenizer or tokenizer
         adapter = self._adapter or self.adapter(self._model_id)
         transposed_paths = {p for p in adapter.candidates() if adapter.is_transposed(p)}
         self.registry = SwapRegistry(self.compressed, CheckpointWeightSource(
-            self._model_id, transposed=lambda path: path in transposed_paths), device=self.device)
+            self._model_id, transposed=lambda path: path in transposed_paths), device=self.device,
+            method=self.method)
 
     def load_original(self, model_id: str) -> str:
         from src.eval.model_loader import load_model
@@ -200,12 +277,13 @@ class TorchBackend:
         if self.streaming:
             from src.quant.streaming import load_streaming
 
-            self.original, self.tokenizer = load_streaming(model_id, 8, device=self.device)
+            # The reference is HQQ 8-bit whatever method is being compared: it stands in for the 16-bit original.
+            self.original, self.tokenizer = load_streaming(model_id, 8, device=self.device, dtype=self._torch_dtype())
             return "8-bit reference, built layer by layer (the 16-bit original doesn't fit this GPU)"
 
-        self.original, _ = load_model("fp16", model_id=model_id,
+        self.original, _ = load_model(self.dtype, model_id=model_id,
                                       device_map="auto" if self.device == "cuda" else self.device)
-        return "original model loaded at fp16"
+        return f"original model loaded at {self.dtype}"
 
     def release_original(self) -> None:
         """The original is only asked once, before the scan: free its GPU memory (2 bytes a weight,
@@ -238,7 +316,8 @@ class TorchBackend:
         """Each choice's probability, question by question (`score` returns only the most likely one)."""
         model, out = self._model_for(view), []
         for start in range(0, len(items), CHUNK):
-            chunk = option_probs(model, self.tokenizer, items[start:start + CHUNK], self.device, self.batch_size)
+            part = items[start:start + CHUNK]
+            chunk = self._smaller_batches(lambda size: option_probs(model, self.tokenizer, part, self.device, size))
             self._check_precision(view, (p for row in chunk for p in row))
             out += chunk
             if on_progress:
@@ -251,8 +330,9 @@ class TorchBackend:
         model = self._model_for(view)
         picks = []
         for start in range(0, len(items), CHUNK):
-            chunk, confidence = score_items_with_confidence(model, self.tokenizer, items[start:start + CHUNK],
-                                                            self.device, batch_size=self.batch_size)
+            part = items[start:start + CHUNK]
+            chunk, confidence = self._smaller_batches(lambda size: score_items_with_confidence(
+                model, self.tokenizer, part, self.device, batch_size=size))
             self._check_precision(view, confidence)
             picks += chunk
             if on_progress:

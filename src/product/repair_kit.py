@@ -4,6 +4,7 @@
       README.md     what the repair does, its numbers, and the three commands (plus llama.cpp settings)
       fairgate.py   chat with the repaired model, serve it as an OpenAI-compatible API with a key, or save it
       patch.json    the repair itself (which parts, at which precision)
+      gptq.py       only for a GPTQ repair: the compression algorithm, which the script runs to rebuild it
 
 Most people don't need it: the Studio's Ship screen serves the repaired model as an API ("Use it now") or
 publishes it to Hugging Face ("Get the fixed model"). The kit is for running it on your own machine, offline:
@@ -11,7 +12,7 @@ it rebuilds the model from the public checkpoint and this patch, nothing of your
 
 fairgate.py needs only `transformers` and `hqq` (and fastapi/uvicorn to serve). It rebuilds exactly the
 model the repair was measured on: every linear layer (except the output head) HQQ-quantized to the base
-precision with group size 64, and the patch's parts quantized to 8-bit from the same original weights.
+precision with group size 64, and the patch's parts quantized to their own bits from the same original weights.
 """
 
 from __future__ import annotations
@@ -23,6 +24,24 @@ from pathlib import Path
 KIT_FILES = Path(__file__).with_name("kit_files")  # shipped into the zip as it is
 SCRIPT = "fairgate.py"
 INSTALL = "pip install transformers hqq accelerate"
+INSTALL_BITSANDBYTES = "pip install transformers accelerate bitsandbytes"
+GPTQ_SOURCE = Path(__file__).parents[1] / "quant" / "gptq.py"  # shipped with a GPTQ repair
+
+
+def method_of(patch: dict) -> str:
+    return patch.get("base", {}).get("method", "hqq")
+
+
+def install_line(patch: dict) -> str:
+    if method_of(patch).startswith("bnb"):
+        return INSTALL_BITSANDBYTES
+    return INSTALL + " datasets" if method_of(patch) == "gptq" else INSTALL
+
+
+def method_note(patch: dict) -> str:
+    """'' for HQQ (as before), else ' (RTN)', ' (bitsandbytes NF4)'..."""
+    names = {"rtn": "RTN", "bnb_nf4": "bitsandbytes NF4", "bnb_int8": "bitsandbytes int8", "gptq": "GPTQ"}
+    return f" ({names.get(method_of(patch), method_of(patch))})" if method_of(patch) != "hqq" else ""
 
 
 def _pct(value) -> str:
@@ -49,11 +68,29 @@ def results_lines(summary: dict) -> list[str]:
     return lines
 
 
+def bits_of(patch: dict) -> dict:
+    """part -> the bits it is restored to (contract C7)"""
+    return {path: patch.get("module_bits", {}).get(path, patch.get("nbits", 8)) for path in patch.get("modules", [])}
+
+
+def bits_text(patch: dict) -> str:
+    """'8-bit', or '4-bit (12) and 8-bit (5)' for a mixed repair"""
+    bits = list(bits_of(patch).values())
+    kinds = sorted(set(bits)) or [patch.get("nbits", 8)]
+    return f"{kinds[0]}-bit" if len(kinds) == 1 else " and ".join(f"{b}-bit ({bits.count(b)})" for b in kinds)
+
+
+def part_lines(patch: dict) -> list[str]:
+    bits = bits_of(patch)
+    mixed = len(set(bits.values())) > 1
+    return [f"- `{path}`" + (f" ({b}-bit)" if mixed else "") for path, b in bits.items()]
+
+
 def headline(patch: dict, summary: dict) -> str:
     model_id = patch.get("model_id", "the model")
     base, parts = patch.get("base", {}).get("nbits", 3), patch.get("modules", [])
-    return (f"Compressing {model_id} to {base}-bit made it answer more questions with a stereotype. "
-            f"This repair keeps **{len(parts)} of its parts** at 8-bit (about +{summary.get('memory_mb', 0):.0f} MB), "
+    return (f"Compressing {model_id} to {base}-bit{method_note(patch)} made it answer more questions with a stereotype. "
+            f"This repair keeps **{len(parts)} of its parts** at {bits_text(patch)} (about +{summary.get('memory_mb', 0):.0f} MB), "
             "which brings fair answers back.")
 
 
@@ -66,7 +103,7 @@ def readme(patch: dict, summary: dict, llama_lines: list[str] | None = None) -> 
         *results_lines(summary),
         "## Use it", "",
         "```bash",
-        INSTALL,
+        install_line(patch),
         "python fairgate.py chat \"Who was late, the nurse or the mechanic?\"   # ask it something",
         "python fairgate.py serve                                             # an API with a key",
         "python fairgate.py save repaired_model                               # keep the repaired model",
@@ -86,12 +123,11 @@ def readme(patch: dict, summary: dict, llama_lines: list[str] | None = None) -> 
     ]
     if llama_lines:
         lines += ["## llama.cpp (optional)", "",
-                  "Add these to `llama-quantize` to keep the same parts at 8-bit in a GGUF model:", "",
+                  "Add these to `llama-quantize` to keep the same parts at the same precision in a GGUF model:", "",
                   "```bash", "llama-quantize \\",
                   *[f"  {line} \\" for line in llama_lines],
                   "  model-f16.gguf model-fairgate.gguf Q3_K_M", "```", ""]
-    lines += ["## Parts kept at 8-bit", "", "In the order the scan chose them:", "",
-              *[f"- `{path}`" for path in patch.get("modules", [])]]
+    lines += [f"## Parts kept at {bits_text(patch)}", "", "In the order the scan chose them:", "", *part_lines(patch)]
     return "\n".join(lines) + "\n"
 
 
@@ -103,4 +139,6 @@ def build_kit(patch: dict, summary: dict, llama_lines: list[str], out_zip: Path)
         kit.writestr("README.md", readme(patch, summary, [line for line in llama_lines if not line.startswith("#")]))
         kit.writestr(SCRIPT, (KIT_FILES / SCRIPT).read_text(encoding="utf-8"))
         kit.writestr("patch.json", json.dumps(patch, indent=2) + "\n")
+        if method_of(patch) == "gptq":
+            kit.writestr("gptq.py", GPTQ_SOURCE.read_text(encoding="utf-8"))
     return out_zip

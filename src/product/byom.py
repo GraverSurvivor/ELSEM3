@@ -77,7 +77,7 @@ GGUF_NAMES = {
     "mlp.up_proj": "ffn_up",
     "mlp.down_proj": "ffn_down",
 }
-GGUF_TYPES = {8: "q8_0", 6: "q6_K", 5: "q5_K", 4: "q4_K"}
+GGUF_TYPES = {16: "f16", 8: "q8_0", 6: "q6_K", 5: "q5_K", 4: "q4_K"}  # 16: a part kept plain (bitsandbytes patches)
 
 PART_LABELS = {
     "self_attn.qkv_proj": "Attention input",
@@ -107,15 +107,18 @@ def check_model_id(text: str | None) -> str:
     return model_id
 
 
-BUDGETS = {0.05: "Small: up to 5% of the model", 0.10: "Balanced: up to 10% (recommended)",
-           0.0: "No limit: as fair as the original, whatever it takes"}
+# There is no "no limit": past 15% at 8-bit the repaired model would be bigger than 4-bit everywhere
+# (fast_repair.MAX_RESTORE; a test keeps the two in step). The sizes are for a model compressed to 3-bit.
+BUDGETS = {0.05: "Small: up to 5% of the model (about +6% size)",
+           0.10: "Balanced: up to 10% (about +13% size, recommended)",
+           0.15: "Largest: up to 15% (about +19% size)"}
 
 
 def check_budget(budget) -> float:
     for key, label in BUDGETS.items():
         if budget == label or (isinstance(budget, (int, float)) and abs(float(budget) - key) < 1e-9):
             return key
-    raise ValueError("Pick a repair budget.")
+    raise ValueError("Pick a repair budget: 5%, 10% or 15% of the model.")
 
 
 BITS = {0: "Automatic: 3-bit, or 4-bit if 3-bit breaks the model",
@@ -127,6 +130,33 @@ def check_bits(bits) -> int:
         if bits in (key, str(key), label):
             return key
     raise ValueError("Pick 3-bit or 4-bit compression.")
+
+
+# How the model is compressed (screen 5's "Compression method"). The repair can use all of these but int8, which can only be
+# compared (the "Compare compression methods" panel) and are refused for a repair with the reason.
+METHODS = {"hqq": "HQQ: the project's method",
+           "rtn": "RTN: plain rounding, the simplest",
+           "gptq": "GPTQ: calibrated rounding (models up to 4B)",
+           "bnb_nf4": "bitsandbytes NF4 (4-bit; repaired by version 2)",
+           "bnb_int8": "bitsandbytes int8 (8-bit)"}
+
+
+def check_method(method, bits=0) -> str:
+    """The method key for a repair, or a ValueError whose message can be shown as it is: a method the repair
+    can't use, or a bit-width the method doesn't have."""
+    key = next((k for k, label in METHODS.items() if method in (k, label)), None)
+    if key is None:
+        raise ValueError("Pick a compression method.")
+    if key == "hqq":
+        return key
+    from src.product.compare_methods import repair_refusal
+    from src.quant.methods import get_method
+
+    options = get_method(key).bits
+    reason = repair_refusal(key, bits or (3 if 3 in options else options[0]))
+    if reason:
+        raise ValueError(reason)
+    return key
 
 
 def check_mode(mode: str | None) -> str:
@@ -343,6 +373,30 @@ def report_outcome(report: dict) -> tuple[str, str]:
     return "no_damage", "No part was restored, so the model stays as compressed."
 
 
+def format_bytes(n: float) -> str:
+    if n >= 1e9:
+        return f"{n / 1e9:.2f} GB"
+    if n >= 1e6:
+        return f"{n / 1e6:.0f} MB"
+    return f"{n / 1e3:.0f} KB" if n >= 1e3 else f"{n:.0f} bytes"
+
+
+def size_html(report: dict, repaired: bool) -> str:
+    """What the repair costs, next to what compression saves: the repair must not undo the compression."""
+    size = report.get("size") or {}
+    if not all(size.get(key) for key in ("original", "compressed", "repaired")):
+        return ""  # older runs didn't record it
+    if not repaired:
+        return (f'<div class="by-size">Size of the compressed weights: <b>{format_bytes(size["compressed"])}</b> '
+                f'<span>({size["original"] / size["compressed"]:.1f}× smaller than the original\'s '
+                f'{format_bytes(size["original"])})</span></div>')
+    extra = 100 * (size["repaired"] / size["compressed"] - 1)
+    return (f'<div class="by-size">Size after the repair: <b>{format_bytes(size["repaired"])}</b> '
+            f'<span>(+{extra:.0f}% over the compressed {format_bytes(size["compressed"])}; still '
+            f'<b>{size["original"] / size["repaired"]:.1f}× smaller</b> than the original\'s '
+            f'{format_bytes(size["original"])}). Compressed weights only.</span></div>')
+
+
 def results_html(report: dict) -> str:
     """What the run concluded, the before/after cards, the recovery, the gate verdict and the facts.
     A run that restored nothing shows no "repaired" card: it would only repeat the compressed one."""
@@ -376,10 +430,12 @@ def results_html(report: dict) -> str:
     if checked.get("ambiguous"):
         facts.append(f"cards measured on {int(checked['ambiguous']) + int(checked.get('stated_answer', 0)):,} "
                      "questions the scan never saw")
-    if report.get("restore_budget"):
+    if report.get("restore_budget_bytes"):  # version 2 keeps its budget in memory
+        facts.append(f"repair budget +{format_bytes(float(report['restore_budget_bytes']))}")
+    elif report.get("restore_budget"):
         facts.append(f"repair budget {100 * float(report['restore_budget']):.0f}%")
     if report.get("restored_share"):
-        facts.append(f"{100 * float(report['restored_share']):.1f}% of the model kept at 8-bit")
+        facts.append(f"{100 * float(report['restored_share']):.1f}% of the model restored")
     if report.get("memory_mb") is not None:
         facts.append(f"+{float(report['memory_mb']):.0f} MB")
     if report.get("minutes") is not None:
@@ -397,7 +453,8 @@ def results_html(report: dict) -> str:
     elif report.get("replayed_from"):
         banner = (f'<div class="by-banner">A recorded real run ({html.escape(str(report["replayed_from"]))}), '
                   'replayed for the demo.</div>')
-    budget_note = report.get("budget_note")
+    size = size_html(report, repaired=outcome == "repaired")
+    budget_note = " ".join(filter(None, (report.get("budget_note"), report.get("advice"))))
     note = report.get("precision_note")
     headline = (f'<div class="by-note-precision">{html.escape(note)}.</div>' if note else "") + (f'<div class="by-outcome by-outcome-{outcome}"><b>{html.escape(OUTCOME_TITLES[outcome])}</b>'
                 + (f'<p>{html.escape(reason)}</p>' if reason and outcome != "repaired" else "")
@@ -424,7 +481,7 @@ def results_html(report: dict) -> str:
                   if other else "")
     return (
         f'{banner}{headline}<div class="by-cards">{"".join(cards)}</div>{damage}'
-        f'<div class="by-summary">{recovered}{verdict}'
+        f'<div class="by-summary">{size}{recovered}{verdict}'
         + (f'<ul class="by-reasons">{reasons}</ul>' if reasons else "")
         + f'{other_html}<div class="by-facts">{" · ".join(facts)}</div></div>'
     )
@@ -501,14 +558,18 @@ def llamacpp_lines(patch: dict, names: dict | None = None) -> list[str]:
     tensor name, from the report) covers models beyond the table here; a part with no known name gets
     a comment line instead, since the HQQ patch file still restores it."""
     nbits = int(patch.get("nbits", 8))
-    if nbits not in GGUF_TYPES:
-        raise ValueError(f"no llama.cpp type for {nbits}-bit")
+    from src.product.repair_kit import bits_of
+
+    own = bits_of({**patch, "nbits": nbits})
+    for bits in {nbits, *own.values()}:
+        if bits not in GGUF_TYPES:
+            raise ValueError(f"no llama.cpp type for {bits}-bit")
     known = {**GGUF_NAMES, **(names or {})}
     lines, missing = [], []
     for path in patch.get("modules", []):
         layer, part = parse_module(path)
         if part in known:
-            lines.append(f'--tensor-type "blk\\.{layer}\\.{known[part]}={GGUF_TYPES[nbits]}"')
+            lines.append(f'--tensor-type "blk\\.{layer}\\.{known[part]}={GGUF_TYPES[own.get(path, nbits)]}"')
         else:
             missing.append(f"layer {layer} {part}")
     if missing:
@@ -523,13 +584,17 @@ class JobBusy(RuntimeError):
 
 
 def pipeline_command(kind: str, model_id: str, mode: str, questions: int, out: Path,
-                     replay: Path | None = None, speed: float = 30.0, base_nbits: int = 0, budget: float = 0.10) -> list[str]:
+                     replay: Path | None = None, speed: float = 30.0, base_nbits: int = 0, budget: float = 0.10,
+                     method: str = "hqq") -> list[str]:
     """The process to start. "real" is the sprint's fast_repair pipeline (Person 1); "fake" and
     "replay" are the stand-in in src/product/byom_fake.py."""
     args = ["--model", model_id, "--mode", mode, "--questions", str(questions), "--out", str(out),
             "--base-nbits", str(base_nbits or "auto"), "--max-restore", str(budget)]
     if kind == "real":
-        return [sys.executable, "-m", "src.product.fast_repair", *args]
+        extra = ["--method", method] if method != "hqq" else []
+        if method.startswith("bnb"):  # only version 2 restores parts to 16-bit
+            extra += ["--pipeline", "v2"]
+        return [sys.executable, "-m", "src.product.fast_repair", *args, *extra]
     extra = ["--speed", str(speed)]
     if kind == "replay":
         if replay is None:
@@ -580,7 +645,7 @@ class JobRunner:
                  questions: int = DEFAULT_QUESTIONS, store=None):
         self.jobs_dir = Path(jobs_dir)
         self.pipeline, self.replay, self.speed, self.questions = pipeline, replay, speed, questions
-        self.store = store  # the database (contract C9); None: the folders are the only record
+        self.store = store  # the database (contract C10); None: the folders are the only record
         self._processes: dict[str, subprocess.Popen] = {}
         self._recorded: dict[str, dict] = {}  # job -> how much of it the store already has
         self._record_lock = threading.Lock()
@@ -620,12 +685,8 @@ class JobRunner:
         return "\n".join(path.read_text(encoding="utf-8", errors="replace").splitlines()[-lines:])
 
     # actions
-    def start(self, model_id: str, mode: str, base_nbits: int = 0, budget: float = 0.10,
-              hf_token: str | None = None) -> Path:
-        """Starts a diagnosis. `hf_token` (for gated models) goes to this run's environment only: it is
-        never written to job.json, the log or anywhere else."""
-        model_id, mode = check_model_id(model_id), check_mode(mode)
-        base_nbits, budget = check_bits(base_nbits), check_budget(budget)
+    def _new_job(self, model_id: str) -> Path:
+        """The folder for a new job, after checking that the GPU is free."""
         current = self.current()
         if current is not None and self.is_running(current):
             info = self.job_info(current)
@@ -637,8 +698,39 @@ class JobRunner:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         job_dir = self.jobs_dir / f"{stamp}_{_slug(model_id)}"
         job_dir.mkdir(parents=True)
+        return job_dir
+
+    def start_compare(self, model_id: str, methods: str = "all", questions: int | None = None,
+                      hf_token: str | None = None) -> Path:
+        """Starts "Compare methods" (src/product/compare_methods.py) on `methods` ("all", or "hqq:3,rtn:4"). It is a
+        job like a diagnosis (same folder, events, Cancel and one-at-a-time rule); job.json says kind "compare"."""
+        from src.product.compare_methods import DEFAULT_QUESTIONS, parse_methods
+
+        model_id = check_model_id(model_id)
+        parse_methods(methods)  # refuses an unknown or impossible method before anything starts
+        job_dir = self._new_job(model_id)
+        command = [sys.executable, "-m", "src.product.compare_methods", "--model", model_id, "--methods", methods,
+                   "--questions", str(questions or DEFAULT_QUESTIONS), "--out", str(job_dir),
+                   *(["--fake"] if self.pipeline != "real" else [])]
+        self._launch(job_dir, command, {"model_id": model_id, "kind": "compare", "methods": methods,
+                                        "questions": questions or DEFAULT_QUESTIONS}, hf_token)
+        return job_dir
+
+    def start(self, model_id: str, mode: str, base_nbits: int = 0, budget: float = 0.10,
+              hf_token: str | None = None, method: str = "hqq") -> Path:
+        """Starts a diagnosis. `hf_token` (for gated models) goes to this run's environment only: it is
+        never written to job.json, the log or anywhere else."""
+        model_id, mode = check_model_id(model_id), check_mode(mode)
+        base_nbits, budget = check_bits(base_nbits), check_budget(budget)
+        method = check_method(method, base_nbits)
+        job_dir = self._new_job(model_id)
         command = pipeline_command(self.pipeline, model_id, mode, self.questions, job_dir, self.replay, self.speed,
-                                   base_nbits=base_nbits, budget=budget)
+                                   base_nbits=base_nbits, budget=budget, method=method)
+        self._launch(job_dir, command, {"model_id": model_id, "mode": mode, "base_nbits": base_nbits,
+                                        "budget": budget, "questions": self.questions, "method": method}, hf_token)
+        return job_dir
+
+    def _launch(self, job_dir: Path, command: list[str], info: dict, hf_token: str | None) -> None:
         log = (job_dir / "pipeline.log").open("w", encoding="utf-8")
         kwargs = {"start_new_session": True} if os.name != "nt" else {
             "creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
@@ -648,18 +740,15 @@ class JobRunner:
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, cwd=Path.cwd(), env=env, **kwargs)
         log.close()  # the child has its own handle
         self._processes[job_dir.name] = process
-        info = {"model_id": model_id, "mode": mode, "base_nbits": base_nbits, "budget": budget,
-                "questions": self.questions, "run_id": str(uuid.uuid4()),
-                "pipeline": self.pipeline, "started": _now_iso(), "pid": process.pid,
-                "command": command, "cancelled": False, "ended": None}
-        if self.store is not None:
+        info = {**info, "run_id": str(uuid.uuid4()), "pipeline": self.pipeline, "started": _now_iso(),
+                "pid": process.pid, "command": command, "cancelled": False, "ended": None}
+        if self.store is not None and info.get("kind") != "compare":
             from src.db.importer import library_versions
 
             info.update(ran_by=self.store.ran_by, versions=library_versions())
         self._write_info(job_dir, info)
         self.sync(job_dir)
         self._watch(job_dir)
-        return job_dir
 
     def cancel(self, job_dir: Path | None = None) -> bool:
         """Stop the current job's process (and anything it started). Returns False if nothing ran."""
@@ -699,8 +788,8 @@ class JobRunner:
         """Brings the store up to date with a job's folder (the current one by default). Local writes only,
         and only of what is new: cheap enough for the screen's timer. Never raises."""
         job_dir = Path(job_dir) if job_dir else self.current()
-        if self.store is None or job_dir is None:
-            return
+        if self.store is None or job_dir is None or is_compare_job(job_dir):
+            return  # a Compare methods job isn't a diagnosis: its comparison.json stays the record
         with self._record_lock:
             try:
                 seen = self._recorded.setdefault(job_dir.name, {})
@@ -766,6 +855,14 @@ class JobRunner:
         tmp = Path(job_dir) / "job.json.tmp"
         tmp.write_text(json.dumps(info, indent=2), encoding="utf-8")
         tmp.replace(Path(job_dir) / "job.json")
+
+
+def is_compare_job(job_dir: Path) -> bool:
+    """A Compare methods job (tab 5's second button), not a diagnosis."""
+    try:
+        return json.loads((Path(job_dir) / "job.json").read_text(encoding="utf-8")).get("kind") == "compare"
+    except (OSError, ValueError):
+        return False
 
 
 def _now_iso() -> str:

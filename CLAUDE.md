@@ -203,6 +203,13 @@ for tab 5 (tabs 1-4 use saved results, models up to ~4B);
   `--byom-pipeline fake` and `--byom-replay <run>` use `src/product/byom_fake.py`, a stand-in that
   writes the same files without a GPU; its reports carry `synthetic`/`replayed_from`, shown as a banner.
 
+**Compression methods (contracts C8/C9).** `src/quant/methods/`: hqq, rtn, gptq, bnb_nf4, bnb_int8 behind one
+`Method` interface; HQQ stays byte-identical. GPTQ (`src/quant/gptq.py`, self-contained because the repair kit ships
+it) calibrates on pinned WikiText-2, never BBQ, and writes HQQ's container; up to 4B. "Compare methods"
+(`src/product/compare_methods.py`) ranks them at one compute dtype (bf16 for all if any overflows). Weight shapes
+whose count doesn't divide by 64 stay 16-bit and say so. bitsandbytes NF4 is repaired by `--pipeline v2` only (parts back to
+plain 16-bit; the budget is still stated at 8-bit); int8 is compared only.
+
 **Fast Repair (sprint, Oct 2026; contracts in docs/CONTRACTS.md).** `src/models/adapter.py`
 (Person 1) gives any supported model's parts (phi3, qwen2, llama, mistral), their shapes and GGUF
 names; for Phi-3.5 it equals the 128 candidates exactly, and `candidate_paths_for_model`,
@@ -230,8 +237,9 @@ questions are as fair as the original's ("can't tell" within 1 point, stereotype
 restored is the 8-bit model. Decided on the search half only, so the FairGate verdict on the held-out half
 is genuine; `restored_share` reports the cost. The limits are the verdict's (2 / 1 points), and when the
 last (doubling) batch makes the model fair, `shortest_fair_prefix` binary-searches it down to the parts needed.
-**Repair budget** (`max_restore`, default 10% of the model's weights; tab 5 "Repair budget": 5% / 10% / no
-limit; CLI `--max-restore`): covers the whole repair (the scan's picks too, trimmed from the least valuable).
+**Repair budget** (`max_restore`, default 10% of the model's weights; tab 5 "Repair budget": 5% / 10% /
+15%; CLI `--max-restore`, at most `MAX_RESTORE` 0.15: 15% at 8-bit is +19% on a 3-bit model, just under 4-bit
+everywhere's +20%, so a repair never undoes the compression; results show the size next to the original's): covers the whole repair (the scan's picks too, trimmed from the least valuable).
 Repair-until-fair ranks parts by round-1 gain per weight (small effective attention parts before big MLP
 ones) and stops at the budget; `budget_note` then says the result is the most fairness that budget buys.
 Prompted by a Qwen2.5-3B run keeping ~65 of 252 parts (~19% of weights) before trimming and the budget. It also requires "can't tell" on stated-answer questions to
@@ -265,7 +273,7 @@ models can't be rebuilt by it and are refused (the API and kit still work). A st
 repair is published with "not measured" instead of numbers. **For developers**: the repair kit; its
 `fairgate.py serve` is the same API for customers' own machines.
 `tests/product/test_any_model.py` runs the real backend end to end on tiny Qwen2, GPT-2, GPT-NeoX, OPT, Gemma 2.
-**The database (Nov 2026, `src/db/`, contract C9):** every diagnosis, its numbers, its recipe and the Ask history,
+**The database (Nov 2026, `src/db/`, contract C10):** every diagnosis, its numbers, its recipe and the Ask history,
 in a local SQLite file first and in the team's Postgres (`DATABASE_URL`, pooled address) in the background. Records
 and links only, never weights. Writes go to SQLite and its `outbox` in one transaction; a thread upserts by id and
 fetches other machines' rows; every read is local, so no screen waits on the network. Ids are worked out from what a
@@ -281,6 +289,34 @@ Postgres too with `TEST_DATABASE_URL` (a throw-away schema).
 **Version 1 is pinned (Nov 2026):** `tests/product/test_v1_unchanged.py` checks that the pipeline decides exactly
 what `e434817` did on 12 stand-in models (`golden_v1.json`); v2 (accuracy work, docs/CONTRACTS.md C4/C7) is compared
 with it. The real models are in `src/product/torch_backend.py`; each run also writes `answers.json`.
+**Version 2 (`--pipeline v2`, off by default; `src/product/decisions.py`, Nov 2026):** trials are scored on the
+probability of the right answer (`soft`; `kl` and version 1's `count` are computed too and logged to scan.jsonl),
+charged for harm added to stated answers but never rewarded for general repair (the Qwen2.5-3B trap above);
+questions split 40/20/40 into search / validation / final; compare v1 and v2 only with the
+same `--questions` (the sample depends on it); a trial sees 36+24 questions on a 252-part model, not 60+40; the final check also reports letter-balanced numbers.
+Which score predicts best is measured with `--study N` + `python -m src.product.compare_objectives DIR`. On the
+saved Phi-3.5 runs a 60-question count is ~4 points off, and parts that fix stereotyped flips fix the others
+equally (correlation 0.999), so the damage definition is unchanged.
+**Version 2's repair** (`src/product/strategies.py`) replaces "repair until fair": round 1's scores mislead once
+something is restored (Phi-3.5's 2nd and 3rd best parts go from +30/+29 to +1.3/-2.8 points; 30-58% of parts hurt
+in rounds 2-5), so each part is measured again on 120+60 questions with the others in place, taken by gain per
+memory if it beats 1.5 standard errors (up to 3 at once when they fix different questions), tried at 4-bit, and
+taken out again if not missed (`SwapRegistry.without`); whole part types are candidates too, thinned out by halves.
+The budget is memory (`max_restore` at 8-bit). Then validation compares it with version 1's ordering and, for
+reference only, 4-bit everywhere. About 19-29k questions (25-38 min on a T4, estimated). Not yet run on a GPU.
+**No dead ends (version 2):** an original that rarely says "can't tell" is asked again with three worked examples
+(no people, no BBQ) in front of every question, every model alike (`prompt_style`); fp16 overflow reruns every model
+in bf16 where bf16 is fast (Ampere+; a T4 still stops, as bf16 runs ~6.5x slower there); out of memory halves the
+batch; when the best 3-bit repair isn't fair on validation and 4-bit everywhere is clearly fairer (bits =
+automatic), the model is compressed to 4-bit and repaired again (`escalated_from`); `--resume` reuses a stopped run's
+answers and first look. 4-bit everywhere is a reference row only, skipped for layer-by-layer models and if it runs
+out of memory.
+**Accuracy panel (`src/product/panel.py`):** each model run with `--pipeline v1` and `v2` and the same `--questions`
+(folders `<name>_v1/`, `<name>_v2/`); `python -m src.product.panel DIR` writes `results/final/panel/` (tracked: panel.md /
+.json / .csv, two figures, and each run's report/patch/answers under `runs/`, so it rebuilds from git). Version 2 minus
+version 1 is measured on the questions both runs held out, paired bootstrap. The app switches to v2 only if, on 3+ models,
+median recovery is no lower, PASSes no fewer, and no model is significantly less fair, less often right, or loses its
+PASS; the targets (median 90%, 4 of 5 PASS) are reported as met or missed. The final tables and FairGate report show it.
 `python -m src.product.fast_repair --model <HF id> --mode fast|exact` runs compress → score
 original/3-bit on a seeded BBQ sample → find damage → Fast Scan (Person 2's `fast_scan`, with the
 hedging penalty; fast mode sized to ~18,800 questions whatever the number of parts, see

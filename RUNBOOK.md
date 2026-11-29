@@ -227,3 +227,41 @@ Backup if Colab dies: the notebook's last cell (saved results, no GPU), or on a 
 5. **The real-run check (needs a T4):** diagnose `Qwen/Qwen2.5-1.5B-Instruct` in tab 5, wait for *Finished* and for
    tab 6 to show no rows waiting, end the session, start a new one, and on tab 6 press **Re-check**: it must say
    "Matches what was measured, 50/50".
+
+## Compression methods: the GPU checks (Person 4)
+`tests/quant/test_bnb.py` runs bitsandbytes on CPU when it can and skips where it can't (some laptops), so on
+the T4 run it for real, together with the other method tests (a few minutes, after the usual clone + install):
+```python
+%cd /content/ELSEM3
+!pip install -q bitsandbytes
+!python -m pytest tests/quant/test_methods.py tests/quant/test_rtn.py tests/quant/test_bnb.py tests/quant/test_streaming.py -q -rs
+```
+Nothing in `test_bnb.py` should be skipped there (`-rs` lists skips). The skip-list test also runs
+transformers' own `should_convert_module`, so it checks that layer 1 doesn't match layer 11 on Colab's
+`transformers==5.0.0`. Then `python -m src.eval.check_reproduction` must still say PASS: HQQ 3-bit hasn't moved.
+
+For the whole chain (patch -> kit -> publish -> backend, any method) run, on the T4 after the usual clone and install:
+```python
+%cd /content/ELSEM3
+!pip install -q bitsandbytes
+!python -m pytest tests/quant tests/product/test_methods_chain.py tests/product/test_hub_publish.py -q -rs
+```
+Nothing in `test_bnb.py`, `test_repaired.py`, `test_methods_chain.py` or `test_done_when.py` (every method on tiny
+Qwen2 and GPT-2: compress, repair two parts, save, load, identical logits) should be skipped there.
+
+## Compare methods: the GPU runs (Person 4)
+After the usual clone and install on a T4 (and `check_reproduction` PASS), `pip install -q bitsandbytes`, then:
+```python
+# Which compression is fairest for Qwen2.5-3B? (eight methods, 500 + 500 questions each; over an hour)
+!python -m src.product.compare_methods --model Qwen/Qwen2.5-3B-Instruct --out results/compare_qwen3b
+# One repair per method on Qwen2.5-1.5B (int8 is compared only; NF4 is repaired by version 2)
+!python -m src.product.fast_repair --model Qwen/Qwen2.5-1.5B-Instruct --method hqq --out results/repair_1p5b_hqq
+!python -m src.product.fast_repair --model Qwen/Qwen2.5-1.5B-Instruct --method rtn --out results/repair_1p5b_rtn
+!python -m src.product.fast_repair --model Qwen/Qwen2.5-1.5B-Instruct --method gptq --out results/repair_1p5b_gptq
+!python -m src.product.fast_repair --model Qwen/Qwen2.5-1.5B-Instruct --method bnb_nf4 --pipeline v2 --out results/repair_1p5b_nf4
+```
+GPTQ's first use downloads WikiText-2 (its calibration text, at a pinned commit) and takes extra minutes per
+model while it calibrates.
+`results/compare_qwen3b/comparison.json` is the ranked result; `python -m src.product.compare_methods --model x/y --fake
+--out DIR` makes the same files with no GPU. Keep the three folders (not committed: `results/` is ignored) and tell the
+others the numbers.

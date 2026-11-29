@@ -5,7 +5,7 @@ Where it comes from, in order:
 1. its saved weights on Hugging Face, when the run has a link (a private repo needs this machine to have
    access: the token is never stored);
 2. its recipe: the compressed model built layer by layer from the public checkpoint at the saved commit,
-   with the recipe's parts at their bits (the same code the Ship screen uses).
+   with the recipe's method and its parts at their bits (`load_repaired`, as the Ship screen does).
 
 Then it answers the run's 50 fingerprint questions. HQQ's output can change with library versions, so a copy
 that answers fewer than 48 the same is shown with a warning naming the versions that differ.
@@ -18,7 +18,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from src.db.importer import library_versions
-from src.db.records import patch_bits
 from src.db.scrub import safe_error
 
 WARN_BELOW = 48 / 50
@@ -94,7 +93,7 @@ def load_weights(repo: str, device: str):
 def reopen(run: dict, device: str) -> Reopened:
     """The run's repaired model on `device`."""
     recipe = recipe_of(run)
-    model_id, base = recipe["model_id"], recipe["base"]["nbits"]
+    model_id = recipe["model_id"]
     revision = recipe.get("revision") or run.get("revision")
     notes = []
     repo = saved_weights_repo(run)
@@ -106,11 +105,12 @@ def reopen(run: dict, device: str) -> Reopened:
         except Exception as error:  # noqa: BLE001 -- gone, or private without access here: rebuild it
             notes.append(f"Its saved weights ({repo}) couldn't be opened here ({type(error).__name__}), so it was "
                          "rebuilt from its recipe.")
-    from src.quant.streaming import load_streaming
+    from src.quant.repaired import load_repaired
 
     try:
         checkpoint = checkpoint_for(model_id, revision)
-        model, tokenizer = load_streaming(checkpoint, base, device=device, keep=patch_bits(recipe))
+        # The recipe's own method (HQQ, RTN, GPTQ, bitsandbytes), bits and precision, as the Ship screen does.
+        model, tokenizer = load_repaired(recipe, device, streaming=True, model_id=checkpoint)
     except Exception as error:
         raise CannotReopen(f"{model_id} couldn't be rebuilt: {safe_error(error)}") from None
     where = f", commit {revision[:7]}" if revision else ""

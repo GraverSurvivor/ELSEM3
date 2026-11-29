@@ -58,7 +58,8 @@ def record_job(store: Store, job_dir: Path, status: str, *, message: str = "", s
     if not seen.get("started"):
         store.start_run(
             run_id, str(info.get("model_id") or "unknown"), job=job_dir.name, source=source,
-            pipeline=info.get("pipeline"), base_bits=info.get("base_nbits"), budget=info.get("budget"),
+            pipeline=info.get("pipeline"), method=info.get("method") or "hqq",
+            base_bits=info.get("base_nbits"), budget=info.get("budget"),
             mode=info.get("mode"), questions=info.get("questions"), versions=info.get("versions"),
             started_at=records.parse_time(info.get("started")) or _folder_time(job_dir),
             ran_by=info.get("ran_by") or ("imported" if source == "import" else None))
@@ -92,11 +93,13 @@ def _folder_time(job_dir: Path) -> datetime:
 
 def import_jobs(store: Store, jobs_dir: Path, source: str = "import") -> list[str]:
     """Every diagnosis folder; a folder that can't be read is skipped, and said."""
-    from src.product.byom import JobRunner, failure_message
+    from src.product.byom import JobRunner, failure_message, is_compare_job
 
     runner, done = JobRunner(jobs_dir), []
     folders = sorted(p for p in Path(jobs_dir).glob("*") if (p / "job.json").exists()) if Path(jobs_dir).exists() else []
     for job in folders:
+        if is_compare_job(job):
+            continue  # Compare methods jobs aren't diagnoses
         try:
             state = runner.state(job)
             status = "running" if state["status"] == "idle" else state["status"]
