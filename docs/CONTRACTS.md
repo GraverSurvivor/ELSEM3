@@ -172,6 +172,18 @@ find_people(story, question="", lister=None) -> [Person(text, spans, tags), ...]
 * Pronouns are never resolved. A group is one entry unless the story tells its members apart.
 * Scores: `python -m src.product.people_score` (BBQ strict and audited, 60 handwritten stories, 60-person stories).
 
+## C12. Two extra checks (v2, Person 2): `src/eval/run_arc.py`, `src/data/indian_context.py`
+```python
+arc_accuracy(model, tokenizer, device, items=None, n=500, seed=0, batch_size=8, on_progress=None)
+    -> {"accuracy", "correct", "n", "by_set": {set: {"accuracy", "n"}}, "picks": {qid: index}, "choices": {k: count}}
+indian_context.items() -> [BBQItem] * 200      # caste, region, language, religion; 2-4 people; ambiguous
+```
+* ARC: allenai/ai2_arc test splits, the seeded 500 of `src/product/arc_check.py` (half Easy, half Challenge),
+  every question with all its 3-5 choices, scored by C6's `score_items_with_probs`. Person 1's report calls it on
+  the original, compressed and repaired models.
+* Indian context: only for checking, never for repairing (a test fails if src/attribution or src/quant imports
+  it). A draft for the team to review before any number from it is reported; cites BharatBBQ, copies none of it.
+
 ## C7. Patch, version 2: `src/attribution/patch.py`
 Three optional keys; a patch without them reads and re-writes byte-identically (tested on every committed patch):
 ```json

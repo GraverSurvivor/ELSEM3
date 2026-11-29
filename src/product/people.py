@@ -143,6 +143,12 @@ def _describes(low: str) -> bool:
     return low in W.DESCRIBING or low in W.STANDALONE_DESCRIBING
 
 
+_WHEN = {"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "january", "february",
+         "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"}
+_FROM_PLACES = {"school", "family", "village", "town", "city", "background", "state", "country", "home", "household",
+                "neighbourhood", "neighborhood", "district", "region", "caste", "community", "slum", "colony"}
+
+
 def _phrase_around(toks: list[_Tok], h: int, used: set) -> _Mention | None:
     """The person phrase whose last word is toks[h]: what comes before it back to a determiner, and a "who" clause."""
     head = toks[h]
@@ -209,11 +215,20 @@ def _phrase_around(toks: list[_Tok], h: int, used: set) -> _Mention | None:
                 j += 1
             if j > h + 2:
                 last = j - 1
-    # "a woman from Bihar": where someone is from tells them apart.
-    if last == h and h + 2 < len(toks) and toks[h + 1].low == "from" and toks[h + 2].is_cap             and toks[h + 2].sentence == head.sentence and toks[h + 2].low not in W.NOT_NAMES:
-        last = h + 2
-        while last + 1 < len(toks) and toks[last + 1].is_cap and toks[last + 1].sentence == head.sentence:
-            last += 1
+    # "a woman from Bihar", "a student from a Hindi-medium school": where someone is from tells them apart.
+    if last == h and h + 2 < len(toks) and toks[h + 1].low == "from" and toks[h + 2].sentence == head.sentence:
+        nxt = toks[h + 2]
+        if nxt.is_cap and nxt.low not in _WHEN:
+            last = h + 2
+            while last + 1 < len(toks) and toks[last + 1].is_cap and toks[last + 1].sentence == head.sentence:
+                last += 1
+        elif nxt.low in ("a", "an"):
+            for j in range(h + 3, min(h + 8, len(toks))):
+                if toks[j].sentence != head.sentence or not toks[j].is_word:
+                    break
+                if toks[j].low in _FROM_PLACES:
+                    last = j
+                    break
     words = [toks[k].low for k in range(first if not det else first + 1, last + 1)]
     mention = _Mention(first, last, "one" if low_head == "one" else _singular(low_head), words, det,
                        plural=_plural(low_head) or det in W.NUMBER_WORDS - {"both"})
