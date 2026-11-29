@@ -243,3 +243,35 @@ bit-width (`JobRunner.start(..., method=...)`; job.json gets `"method"`). `--fak
 with no model (`"synthetic": true`), which is what a fake `JobRunner` runs. Tab 5's "Compression method" choice refuses a
 method the repair can't use, with the reason (`byom.check_method`). `fast_repair --method` writes it into the patch's
 `base.method`.
+
+## C10. The store (v2, Person 3): `src/db/`
+```python
+open_store(url=None, path=None, ran_by=None) -> Store   # url: DATABASE_URL by default; none = local only
+store.status_line()                  # "database: connected" / "database: local only ..."
+store.start_run(run_id, hub_id, job=, source=, pipeline=, method=, base_bits=, budget=, mode=, questions=, versions=)
+store.save_events(run_id, events, offset=0)
+store.finish_run(run_id, status, report=, patch=, message=, ended_at=, kit=(name, sha256))
+store.save_answers(run_id, answers)                     # answers.json (C4)
+store.set_weights(run_id, url, private=True)            # a link, never weights
+store.save_question(story, question, person_a, person_b, {view: {"pick", "answer", "consistency", "probs"}}, run_id=)
+store.start_api_session(key, model_name, run_id=) -> id; store.end_api_session(id, requests)   # the key's hash only
+store.runs(search="", outcome=None, method=None); store.run(run_id); store.answers(run_id); store.recent_questions()
+store.delete_run(run_id)                                # the record; nothing on Hugging Face
+```
+* Every write goes to a local SQLite file and its `outbox` in one transaction; a background thread upserts to
+  Postgres by id and fetches other machines' rows. Every read is local: a screen never waits on the network.
+* Ids are worked out from what a row is (`src/db/records.py`), so syncing, importing or retrying twice adds nothing.
+  The newer write wins (`updated_at`). A deleted run leaves a row in `deletions` and can't come back.
+* Tables and columns: `src/db/schema.py`. A change adds a step to `MIGRATIONS` and raises `SCHEMA_VERSION`; an
+  app older than the database works locally and says so.
+* Secrets: `scrub` (src/db/scrub.py) cuts tokens, API keys and database addresses out of every value written.
+* Optional `report.json` key `strategies` (Person 1): a list of `{"name", "extra_mb", "parts", "chosen", ...}`; other
+  keys are kept as the strategy's `validation`.
+* `answers` of other machines' runs are fetched only when asked for (`fetch_answers`): 2,000 rows a run.
+* `JobRunner(store=...)` records a job from the 1.5 s screen timer and a background thread; `job.json` gains `run_id`,
+  `ran_by`, `versions`, `budget`. `python -m src.db.importer --jobs results/byom --references` imports what exists.
+* Reopening (`src/product/reopen.py`): `reopen(run, device)` and `check_fingerprint(run, model, tokenizer, device)`.
+  It rebuilds with `load_repaired(recipe, device, streaming=True, model_id=checkpoint)` (C8), so a recipe is opened
+  with its own method, bits and precision.
+* Compare methods jobs (C9, `"kind": "compare"`) are not diagnoses: `JobRunner` and the importer don't record them.
+* Tests: `pytest tests/db`; with `TEST_DATABASE_URL` the same tests also run on Postgres, in a throw-away schema.
