@@ -96,6 +96,11 @@ def metric_rows(run_id: str, report: dict) -> list[dict]:
             add(view, metric, (report.get(view) or {}).get(metric))
     recovery = report.get("recovery") or {}
     add("repaired", "recovery", recovery.get("point"), lower=recovery.get("lower"), upper=recovery.get("upper"))
+    # Version 2: the same cards with the answer letters' positions evened out (Person 1's `letter_balanced`).
+    balanced = report.get("letter_balanced") or {}
+    for view in VIEWS:
+        for metric in METRICS:
+            add(view, metric, (balanced.get(view) or {}).get(metric), scope="letter_balanced")
     return rows
 
 

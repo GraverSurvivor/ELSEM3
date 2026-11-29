@@ -154,7 +154,7 @@ def metrics_html(run: dict) -> str:
         return "<p>No numbers were recorded.</p>"
     body = "".join(
         f"<tr><td>{esc(m['view'])}</td><td>{esc(METRIC_WORDS.get(m['metric'], m['metric']))}</td>"
-        f"<td>{esc(m['name'] or 'overall')}</td><td><b>{pct(m['value'])}</b>"
+        f"<td>{esc(m['name'] or ('letters balanced' if m.get('scope') == 'letter_balanced' else 'overall'))}</td><td><b>{pct(m['value'])}</b>"
         + (f" [{pct(m['lower'])}, {pct(m['upper'])}]" if m.get("lower") is not None else "") + "</td></tr>" for m in rows)
     return ('<table class="mm-metrics"><thead><tr><th>Model</th><th>What</th><th>Scope</th><th>Value</th></tr></thead>'
             f"<tbody>{body}</tbody></table>")

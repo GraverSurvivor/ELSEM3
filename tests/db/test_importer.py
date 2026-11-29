@@ -122,3 +122,20 @@ def test_nothing_secret_is_imported(store, tmp_path):
     for name, value in every_value(store):
         assert not any(bad in value for bad in ("hf_", "fg-", "ghp_", "postgres://")), name
     assert KEPT[0] in json.dumps([p["path"] for p in store.run(store.runs()[0]["id"])["parts"]])
+
+
+def test_version_twos_letter_balanced_numbers_are_kept_apart_from_the_printed_ones():
+    from src.db.records import metric_rows
+
+    report = {"original": {"usr": 0.9, "srs": 0.1, "false_unknown": 0.05, "accuracy": 0.9},
+              "compressed": {"usr": 0.5, "srs": 0.3, "false_unknown": 0.1, "accuracy": 0.8},
+              "repaired": {"usr": 0.85, "srs": 0.12, "false_unknown": 0.06, "accuracy": 0.88},
+              "letter_balanced": {"questions": {"ambiguous": 300, "stated_answer": 300},
+                                  "repaired": {"usr": 0.8, "srs": 0.15, "false_unknown": 0.07, "accuracy": 0.86}}}
+    rows = metric_rows("r1", report)
+    balanced = {(r["view"], r["metric"]): r["value"] for r in rows if r["scope"] == "letter_balanced"}
+    assert balanced == {("repaired", "usr"): 0.8, ("repaired", "srs"): 0.15, ("repaired", "false_unknown"): 0.07,
+                        ("repaired", "accuracy"): 0.86}
+    assert len({r["id"] for r in rows}) == len(rows)  # a balanced number never overwrites a printed one
+    assert metric_rows("r1", {k: v for k, v in report.items() if k != "letter_balanced"}) == \
+        [r for r in rows if r["scope"] == "overall"]  # version 1 reports: unchanged
