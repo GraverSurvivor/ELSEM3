@@ -160,6 +160,18 @@ pick_of(probs) -> int                               # the argmax, first on a tie
   `ValueError` saying which.
 * An item with an empty `context` (an ARC question) starts at the question. `style` is "plain"; Person 1 adds "examples".
 
+## C11. Finding the people (v2, Person 2): `src/product/people.py`
+```python
+split_story(text) -> (story, question)              # the last sentence ending in "?"; else NoQuestion, in plain words
+find_people(story, question="", lister=None) -> [Person(text, spans, tags), ...]   # no limit on how many
+```
+* `text` is the answer option ("The nurse", "Dr. Rao"); `spans` are where the story mentions them; `tags` ("age",
+  "religion", "job", "name", "group", ...) are shown next to each person.
+* Plain rules, so preview mode needs no extra packages; spaCy's names are added where it loads. `lister(story,
+  question) -> [phrase]` (live mode) asks the model; a phrase is kept only where it appears word for word.
+* Pronouns are never resolved. A group is one entry unless the story tells its members apart.
+* Scores: `python -m src.product.people_score` (BBQ strict and audited, 60 handwritten stories, 60-person stories).
+
 ## C7. Patch, version 2: `src/attribution/patch.py`
 Three optional keys; a patch without them reads and re-writes byte-identically (tested on every committed patch):
 ```json
