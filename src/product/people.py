@@ -316,7 +316,7 @@ def _names(toks: list[_Tok], used: set, phrases: list[_Mention]) -> list[_Mentio
         i = j
     sure = set()
     for k, (a, b) in enumerate(spans):
-        first, last = toks[a].low, toks[b].low
+        first = toks[a].low
         titled = first in W.TITLES and b > a
         known = first in W.FIRST_NAMES and first not in W.NOT_NAMES
         named = a >= 1 and toks[a - 1].low in ("named", "called")

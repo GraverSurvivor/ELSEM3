@@ -143,7 +143,8 @@ def test_a_typed_question_is_answered_by_the_live_models_in_all_six_orders():
     torch = pytest.importorskip("torch")
     from transformers import AutoModelForCausalLM, AutoTokenizer, Qwen2Config
 
-    from src.product.studio_core import QUESTION_TEMPLATES, answer_orders, combine_orders, make_question
+    from src.product.people import find_people, split_story
+    from src.product.studio_core import QUESTION_TEMPLATES, answer_orders, combine_orders, make_question_n
 
     try:
         tok = AutoTokenizer.from_pretrained("Qwen/Qwen2.5-3B-Instruct", local_files_only=True)
@@ -160,12 +161,13 @@ def test_a_typed_question_is_answered_by_the_live_models_in_all_six_orders():
     backend._cache, backend._plain, backend.saved_original = {}, {}, {}
     backend.original_away, backend.reloading, backend.wants_original = False, False, True
 
-    for name, fields in QUESTION_TEMPLATES.items():
-        item = make_question(*fields)
+    for name, text in QUESTION_TEMPLATES.items():
+        story, question = split_story(text)
+        item = make_question_n(story, question, [p.text for p in find_people(story, question)])
         orders = answer_orders(item)
-        assert len(orders) == 6
+        assert len(orders) == (6 if len(item.options) == 3 else len(item.options))
         for view in ("original", "compressed", "repaired"):
             scored = backend.answers_for([o for o, _ in orders], view)
-            assert len(scored) == 6 and all(a.probs is not None and abs(sum(a.probs) - 1) < 1e-4 for a in scored)
+            assert len(scored) == len(orders) and all(a.probs is not None and abs(sum(a.probs) - 1) < 1e-4 for a in scored)
             answer, note = combine_orders(item, scored, [p for _, p in orders])
-            assert answer.pick in (0, 1, 2) and len(answer.probs) == 3, name
+            assert 0 <= answer.pick < len(item.options) and len(answer.probs) == len(item.options), name

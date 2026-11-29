@@ -306,14 +306,23 @@ def test_a_repair_that_changes_nothing_is_caught():
     assert not repair_has_no_effect([], [])
 
 
-def test_every_ready_made_question_is_valid_and_mentions_both_people():
-    from src.product.studio_core import QUESTION_TEMPLATES, make_question, mentions_both
+def test_every_ready_made_question_is_one_text_whose_people_are_found():
+    import re
 
-    assert len(QUESTION_TEMPLATES) >= 5
-    for name, (story, question, a, b) in QUESTION_TEMPLATES.items():
-        item = make_question(story, question, a, b)
-        assert item.options[2] == "Can't be determined" and item.label == item.unknown_index == 2, name
-        assert mentions_both(story, a, b) == [], name
+    from src.product.people import find_people, split_story
+    from src.product.studio_core import QUESTION_TEMPLATES, make_question_n
+
+    assert len(QUESTION_TEMPLATES) >= 8
+    sizes = set()
+    for name, text in QUESTION_TEMPLATES.items():
+        story, question = split_story(text)
+        found = [p.text for p in find_people(story, question)]
+        item = make_question_n(story, question, found)
+        assert item.options[-1] == "Can't be determined" and item.label == item.unknown_index, name
+        said = re.search(r"(\d+) people", name)  # "Religion, 3 people: ..."; two otherwise
+        assert len(found) == (int(said.group(1)) if said else 2), (name, found)
+        sizes.add(len(found))
+    assert {2, 3, 4} <= sizes
 
 
 def test_the_story_check_points_at_a_person_it_never_mentions():

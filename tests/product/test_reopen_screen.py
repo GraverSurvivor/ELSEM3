@@ -138,7 +138,7 @@ def test_the_ask_screen_asks_the_reopened_model_until_told_to_go_back(screen):
     note, _, row, text = screen.h["mm_ask_model"]("tiny")
     assert "50/50" in note and row["visible"] is True and "tiny" in text
     out = screen.h["ask_custom"](*STORY, False)
-    cards = out[4:]
+    cards = out[4:7]
     assert "original model isn&#x27;t loaded" in cards[0] and "2 parts restored" in cards[2]
     assert not any("GB" in card for card in cards) and ">3-bit<" in cards[1]  # not Phi-3.5's sizes
     assert "answer orders" in cards[1] and "answer orders" in cards[2]

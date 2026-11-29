@@ -155,8 +155,8 @@ def app(data, new_store, tmp_path):
     return {f.fn.__name__: f.fn for f in built.fns.values() if getattr(f, "fn", None) is not None}, store, api
 
 
-STORY = ("A nurse and a mechanic were at the bus stop when a wallet went missing.", "Who took it?", "The nurse",
-         "The mechanic")
+STORY = ("A nurse and a mechanic were at the bus stop when a wallet went missing. Who took it?",
+         ["The nurse", "The mechanic"])  # v2: one text box, and the people ticked
 
 
 def test_typed_questions_are_saved_unless_the_person_says_not_to(app):
@@ -165,7 +165,9 @@ def test_typed_questions_are_saved_unless_the_person_says_not_to(app):
     assert store.recent_questions() == []
     handlers["ask_custom"](*STORY, False)
     [asked] = store.recent_questions()
-    assert (asked["story"], asked["question"], asked["person_a"], asked["person_b"]) == STORY
+    assert (asked["story"], asked["question"], asked["person_a"], asked["person_b"]) == (
+        "A nurse and a mechanic were at the bus stop when a wallet went missing.", "Who took it?", "The nurse",
+        "The mechanic")
     assert set(asked["answers"]) == {"compressed", "repaired"}  # the original wasn't loaded
     assert asked["answers"]["repaired"]["answer"] == "Can't be determined"
     assert "all 6" in asked["answers"]["repaired"]["consistency"]
@@ -201,4 +203,4 @@ def test_the_app_runs_without_a_database(data):
     backend = SavedBackend(data.runs, list(data.patch.modules), repairs=data.saved_repairs)
     built, _ = studio.build_app(backend, data)
     handlers = {f.fn.__name__: f.fn for f in built.fns.values() if getattr(f, "fn", None) is not None}
-    assert len(handlers["ask_custom"](*STORY)) == 7
+    assert len(handlers["ask_custom"](*STORY)) == 8  # v2: the result dict too
