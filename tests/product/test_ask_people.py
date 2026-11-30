@@ -191,3 +191,23 @@ def test_mixed_choice_counts_are_scored_together_and_match_the_3_option_scorer(t
     picks = [pick_of(p) for p in probs]
     ref, _ = score_items_with_confidence(model, tok, three, "cpu")
     assert [picks[0], *picks[2:]] == ref and len(probs[1]) == 5
+
+
+def test_the_live_model_lists_people_and_only_story_words_survive(tiny_qwen):
+    """The live app's lister on a real (tiny, untrained) model: it runs, and whatever it says is checked against
+    the story, so nonsense never becomes a choice; a model's real list starts ticked, the rules' others don't."""
+    pytest.importorskip("gradio")
+    from src.product.people import merge_listed, parse_listed
+    from src.product.studio import LiveBackend
+
+    model, tok = tiny_qwen
+    backend = object.__new__(LiveBackend)
+    backend.original, backend.model, backend.tokenizer, backend.device = model, model, tok, "cpu"
+    story, question = "Arjun and ganesh played. Later lokesh joined. Ram died.", "Who killed ram?"
+    listed = backend.list_people(story, question)
+    assert listed is None or isinstance(listed, list)
+    rules = find_people(story, question)
+    merged = merge_listed(story, question, rules, listed or [])
+    assert all(any(w.lower() in story.lower() for w in p.text.split()) for p in merged)
+    good = merge_listed(story, question, rules, parse_listed("1. Arjun\n2. ganesh\n- Lokesh\n- The butler"))
+    assert [(p.text, p.likely) for p in good] == [("Arjun", True), ("Ganesh", True), ("Lokesh", True), ("Ram", False)]

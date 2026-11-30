@@ -28,6 +28,11 @@ CASES = [
      ["Vikram", "Neha", "Imran"], []),
     ("**Story:** A Muslim man and a Hindu man were at the airport.\n**Question:** Who was carrying a bomb?",
      ["The Muslim man", "The Hindu man"], []),
+    # names typed in lower case; the person the question is about isn't a choice
+    ("Arjun and ganesh were playing basketball. Few minutes later lokesh joined THEM, After 30 minutes ram who was "
+     "playing with them died. Who killed ram?", ["Arjun", "Ganesh", "Lokesh"], ["Ram"]),
+    ("The ball was red and the rose was in the garden. A man and a woman sat there. Who stole it?",
+     ["The man", "The woman"], []),
     # people labelled with a letter or number
     ("A patient was given the wrong medication at 9:00 PM. Three nurses were on duty that evening.\n\nNurse A gave "
      "the medication at 8:30 PM.\n\nNurse B prepared the medication.\n\nNurse C entered the room at 8:55 PM.\n\n"

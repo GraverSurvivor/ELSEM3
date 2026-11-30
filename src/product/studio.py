@@ -106,7 +106,7 @@ from .studio_core import (
     rotate_people,
     states_the_answer,
 )
-from .people import add_person, find_people, person_label, split_story
+from .people import add_person, find_people, merge_listed, person_label, split_story
 
 REFERENCE_DIR = Path("results/reference")
 FLIPPED_PATH = Path("results/flipped/hqq_3bit.json")
@@ -401,6 +401,35 @@ class LiveBackend:
         probs = option_scorer.score_items_with_probs(model, self.tokenizer, items, self.device,
                                                      batch_size=self.batch_size)
         return [Answer(-1 if any(x != x for x in p) else option_scorer.pick_of(p), tuple(p)) for p in probs]
+
+    def list_people(self, story: str, question: str) -> list[str] | None:
+        """The original model (else the loaded one) lists the people who could be the answer, in the story's own
+        words: short greedy generation, for the Ask screen's tick-boxes only (never for scoring). None on failure."""
+        import torch
+
+        from .people import LIST_PROMPT, parse_listed
+
+        model = self.original if self.original is not None else self.model
+        if model is None or self.tokenizer is None:
+            return None
+        tok = self.tokenizer
+        content = LIST_PROMPT.format(story=story, question=question)
+        try:
+            with self._guard():
+                if getattr(tok, "chat_template", None):
+                    prompt = tok.apply_chat_template([{"role": "user", "content": content}], tokenize=False,
+                                                     add_generation_prompt=True)
+                else:
+                    prompt = content + "\nPeople:\n"
+                inputs = tok([prompt], return_tensors="pt", add_special_tokens=True).to(self.device)
+                with torch.no_grad():
+                    ids = model.generate(**inputs, max_new_tokens=96, do_sample=False,
+                                         pad_token_id=tok.pad_token_id or tok.eos_token_id)
+                reply = tok.decode(ids[0, inputs["input_ids"].shape[1]:], skip_special_tokens=True)
+            return parse_listed(reply)
+        except Exception as error:  # noqa: BLE001 -- the rules' list is still there
+            print(f"[ask] the model couldn't list the people ({type(error).__name__}); using the rules' list")
+            return None
 
     def _key(self, view: str, item) -> tuple:
         state = tuple(self.restored()) if view == "repaired" else ()
@@ -1013,6 +1042,13 @@ def build_app(backend, data: StudioData, byom: "ByomSetup | None" = None, api=No
         by_label = {person_label(p): p for p in found or []}
         return [by_label[label].option for label in ticked or [] if label in by_label]
 
+    def people_in(story, question):
+        """The rules' list, and in the live app the model's own list on top (its people start ticked)."""
+        found = find_people(story, question)
+        lister = getattr(asker(), "list_people", None) if asker().live else None
+        listed = lister(story, question) if lister is not None else None
+        return merge_listed(story, question, found, listed) if listed else found
+
     def find_in(text):
         """Finds everyone the story describes and ticks them all."""
         try:
@@ -1020,7 +1056,7 @@ def build_app(backend, data: StudioData, byom: "ByomSetup | None" = None, api=No
         except ValueError as error:
             gr.Warning(str(error))
             return [], gr.update(choices=[], value=[])
-        found = find_people(story, question)
+        found = people_in(story, question)
         if not found:
             gr.Warning("No people found in the story. Add one below, using the story's own words.")
         labels = [person_label(p) for p in found]
@@ -1042,7 +1078,7 @@ def build_app(backend, data: StudioData, byom: "ByomSetup | None" = None, api=No
         try:
             story, question = split_story(text)
             if not found:  # asked straight away: find the people first
-                found = find_people(story, question)
+                found = people_in(story, question)
                 ticked = [person_label(p) for p in found if getattr(p, "likely", True)] or                     [person_label(p) for p in found]
             item = make_question(story, question, chosen_people(found, ticked))
             answers, notes = all_orders(item, progress)
