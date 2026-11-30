@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hmac
 import os
+import secrets
 from typing import Callable
 
 MESSAGE = "FairGate Studio: log in with the name and password your team set up."
@@ -56,3 +57,19 @@ def describe(check, share: bool) -> str:
         return ("[login] WARNING: no login is set up, so anyone with the public link can open the app, its saved "
                 "questions and My models. Set FAIRGATE_PASSWORD (or FAIRGATE_USERS) as a secret.")
     return "[login] none (this computer only)"
+
+
+def for_launch(share: bool, environ=None) -> tuple[Callable[[str, str], bool] | None, str]:
+    """The login the app starts with, and the start-up line about it.
+
+    A public link (--share) always gets a login: from FAIRGATE_USERS / FAIRGATE_PASSWORD when they reached the
+    app, otherwise a one-time password made for this session and printed once in the output (only the person
+    who started the app sees it), so a missing or misspelt secret can never leave the link open."""
+    check = login_check(environ)
+    if check is not None or not share:
+        return check, describe(check, share)
+    password = secrets.token_urlsafe(9)
+    return (login_check({"FAIRGATE_PASSWORD": password}),
+            "[login] no FAIRGATE_PASSWORD secret reached the app, so this session has its own password.\n"
+            f"[login]   log in with any name and the password:  {password}\n"
+            "[login]   (to choose your own, add the FAIRGATE_PASSWORD secret with notebook access on, then rerun)")

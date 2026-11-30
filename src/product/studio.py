@@ -2198,10 +2198,10 @@ def main() -> None:
     if store is not None:
         print(f"[start-up] {store.wait_settled()}")
     launch = {"share": args.share, "server_port": args.port}
-    from .login import MESSAGE, describe, login_check
+    from .login import MESSAGE, for_launch
 
-    check = login_check()
-    print(describe(check, args.share))
+    check, line = for_launch(args.share)
+    print(line, flush=True)
     if check is not None:
         launch.update(auth=check, auth_message=MESSAGE)
     if theme is not None:
