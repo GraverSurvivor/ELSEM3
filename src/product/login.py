@@ -117,3 +117,26 @@ def for_launch(share: bool, environ=None) -> tuple[Callable[[str, str], bool] | 
             "[login] no FAIRGATE_PASSWORD secret reached the app, so this session has its own password.\n"
             f"[login]   username: {env['FAIRGATE_USERNAME']}   password: {password}\n"
             "[login]   (to choose your own, add the FAIRGATE_PASSWORD secret with notebook access on, then rerun)")
+
+
+# Every opening of the link asks again. Gradio keeps a login cookie, so without this a browser that logged in once
+# would walk straight in next time. The page's own script keeps a per-tab marker in sessionStorage (it dies with the
+# tab): a newly opened tab or window has none, so it signs this browser out (only this session: all_session=false,
+# other people stay logged in) and the login box shows. The reload Gradio does right after a login is let through.
+LOGIN_EACH_VISIT_HEAD = """<script>
+(function () {
+  try {
+    var key = "fairgate-login", state = sessionStorage.getItem(key);
+    var nav = (performance.getEntriesByType && performance.getEntriesByType("navigation")[0]) || {};
+    var out = function () {
+      sessionStorage.setItem(key, "signing-out");
+      window.location.replace((window.location.pathname.replace(/\\/+$/, "") || "") + "/logout?all_session=false");
+    };
+    // Gradio reloads the page after a login; a newly opened tab never starts with a reload.
+    var justLoggedIn = nav.type === "reload" || (document.referrer &&
+      new URL(document.referrer).origin === window.location.origin);
+    if (state === "signing-out" || state === "in" || justLoggedIn) { sessionStorage.setItem(key, "in"); return; }
+    out();
+  } catch (e) { /* no sessionStorage: the cookie login still applies */ }
+})();
+</script>"""

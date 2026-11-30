@@ -41,3 +41,11 @@ def test_a_public_link_always_gets_a_login():
     check, line = for_launch(share=True, environ={"FAIRGATE_PASSWORD": "mine-long-pass"})
     assert "mine-long-pass" not in line
     assert for_launch(share=False, environ={})[0] is None
+
+
+def test_every_opening_asks_again_but_only_this_browser_is_signed_out():
+    from src.product.login import LOGIN_EACH_VISIT_HEAD as head
+
+    assert head.startswith("<script>") and "sessionStorage" in head
+    assert "/logout?all_session=false" in head  # never signs out the other people logged in
+    assert '"reload"' in head  # the reload Gradio does after a login is let through (no loop)

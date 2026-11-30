@@ -2254,12 +2254,12 @@ def main() -> None:
     if store is not None:
         print(f"[start-up] {store.wait_settled()}")
     launch = {"share": args.share, "server_port": args.port}
-    from .login import MESSAGE, for_launch
+    from .login import LOGIN_EACH_VISIT_HEAD, MESSAGE, for_launch
 
     check, line = for_launch(args.share)
     print(line, flush=True)
     if check is not None:
-        launch.update(auth=check, auth_message=MESSAGE)
+        launch.update(auth=check, auth_message=MESSAGE, head=LOGIN_EACH_VISIT_HEAD)  # ask on every opening
     if theme is not None:
         launch.update(theme=theme, css=CSS)
     app.queue(default_concurrency_limit=1).launch(prevent_thread_lock=True, **launch)
