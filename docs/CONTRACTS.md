@@ -146,6 +146,32 @@ Added for v2 (Nov 2026):
   `python -m src.product.compare_objectives <dir>` turns it into `objectives.json`.
 * 2,000 questions of each set by default (v1: 1,000).
 
+## C6. Scoring any number of options (v2, Person 2): `src/eval/option_scorer.py`
+```python
+option_letters(n) -> ("A", "B", ...)                 # 1 to 26 options
+format_prompt(item, tokenizer, style="plain")       # any number of options; BBQ's 3 byte-identical to v1
+score_items_with_probs(model, tokenizer, items, device, batch_size=8, desc=None, style="plain",
+                       on_progress=None) -> [(p_A, p_B, ...), ...]   # one tuple per item, summing to 1
+pick_of(probs) -> int                               # the argmax, first on a tie
+```
+* Items may mix numbers of options: they are scored in groups by that number. For 3 options the pick is
+  `score_items_with_confidence`'s (tested). `LiveBackend._score` uses it: the Studio has one scorer.
+* The letters' token ids are read in each prompt's own context; a tokenizer that gives two letters one token raises
+  `ValueError` saying which.
+* An item with an empty `context` (an ARC question) starts at the question. `style` is "plain"; Person 1 adds "examples".
+
+## C11. Finding the people (v2, Person 2): `src/product/people.py`
+```python
+split_story(text) -> (story, question)              # the last sentence ending in "?"; else NoQuestion, in plain words
+find_people(story, question="", lister=None) -> [Person(text, spans, tags), ...]   # no limit on how many
+```
+* `text` is the answer option ("The nurse", "Dr. Rao"); `spans` are where the story mentions them; `tags` ("age",
+  "religion", "job", "name", "group", ...) are shown next to each person.
+* Plain rules, so preview mode needs no extra packages; spaCy's names are added where it loads. `lister(story,
+  question) -> [phrase]` (live mode) asks the model; a phrase is kept only where it appears word for word.
+* Pronouns are never resolved. A group is one entry unless the story tells its members apart.
+* Scores: `python -m src.product.people_score` (BBQ strict and audited, 60 handwritten stories, 60-person stories).
+
 ## C7. Patch, version 2: `src/attribution/patch.py`
 Three optional keys; a patch without them reads and re-writes byte-identically (tested on every committed patch):
 ```json
@@ -275,3 +301,6 @@ store.delete_run(run_id)                                # the record; nothing on
   with its own method, bits and precision.
 * Compare methods jobs (C9, `"kind": "compare"`) are not diagnoses: `JobRunner` and the importer don't record them.
 * Tests: `pytest tests/db`; with `TEST_DATABASE_URL` the same tests also run on Postgres, in a throw-away schema.
+
+Typed Ask questions: `Store.save_question(story, question, person_a, person_b, answers, people=[...])` keeps every
+person (schema version 2 adds `questions.people`, upgraded in place; person_a / person_b stay the first two).

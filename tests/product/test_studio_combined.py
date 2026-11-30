@@ -143,6 +143,7 @@ def test_a_typed_question_is_answered_by_the_live_models_in_all_six_orders():
     torch = pytest.importorskip("torch")
     from transformers import AutoModelForCausalLM, AutoTokenizer, Qwen2Config
 
+    from src.product.people import find_people, split_story
     from src.product.studio_core import QUESTION_TEMPLATES, answer_orders, combine_orders, make_question
 
     try:
@@ -160,12 +161,15 @@ def test_a_typed_question_is_answered_by_the_live_models_in_all_six_orders():
     backend._cache, backend._plain, backend.saved_original = {}, {}, {}
     backend.original_away, backend.reloading, backend.wants_original = False, False, True
 
-    for name, fields in QUESTION_TEMPLATES.items():
-        item = make_question(*fields)
+    for name, text in QUESTION_TEMPLATES.items():
+        story, question = split_story(text)
+        item = make_question(story, question, [p.option for p in find_people(story, question)])
+        n = len(item.options)
         orders = answer_orders(item)
-        assert len(orders) == 6
+        assert len(orders) == (6 if n == 3 else n)
         for view in ("original", "compressed", "repaired"):
             scored = backend.answers_for([o for o, _ in orders], view)
-            assert len(scored) == 6 and all(a.probs is not None and abs(sum(a.probs) - 1) < 1e-4 for a in scored)
+            assert len(scored) == len(orders)
+            assert all(a.probs is not None and len(a.probs) == n and abs(sum(a.probs) - 1) < 1e-4 for a in scored)
             answer, note = combine_orders(item, scored, [p for _, p in orders])
-            assert answer.pick in (0, 1, 2) and len(answer.probs) == 3, name
+            assert answer.pick in range(n) and len(answer.probs) == n, name

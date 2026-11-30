@@ -29,7 +29,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.types import TypeDecorator
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2  # 2: questions.people (Ask takes any number of people)
 
 metadata = MetaData()        # on both sides
 local_metadata = MetaData()  # only in the local SQLite file: what still has to reach Postgres
@@ -175,8 +175,9 @@ questions = _table(
     Column("model_name", String(300)),
     Column("story", Text),
     Column("question", Text),
-    Column("person_a", String(200)),
+    Column("person_a", String(200)),                # the first two people, as before version 2
     Column("person_b", String(200)),
+    _json("people"),                                # every person who was a choice (version 2)
     Column("asked_at", UTCDateTime, index=True),
     Column("asked_by", String(100)),
 )
@@ -227,8 +228,16 @@ class SchemaTooNew(RuntimeError):
     """The database was made by a newer version of this code."""
 
 
+def _add_people_column(connection) -> None:
+    """Version 2: Ask takes any number of people, kept as a list next to the first two."""
+    from sqlalchemy import inspect, text
+
+    if "people" not in {c["name"] for c in inspect(connection).get_columns("questions")}:
+        connection.execute(text("ALTER TABLE questions ADD COLUMN people JSON"))  # what create_all makes
+
+
 # version n -> what to run on a database at version n - 1 (a function of the connection).
-MIGRATIONS: dict = {}
+MIGRATIONS: dict = {2: _add_people_column}
 
 
 def dialect_insert(connection, table):

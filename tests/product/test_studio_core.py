@@ -245,7 +245,7 @@ def test_answer_orders_cover_all_six_and_keep_the_labels_on_the_right_choice():
     assert all(o.stereotype_index == -1 for o, _ in answer_orders(custom))
 
 
-def test_combined_answer_is_fair_only_if_fair_in_every_order():
+def test_combined_answer_is_fair_at_80_percent_of_orders_and_mixed_in_between():
     from src.product.studio_core import answer_orders, combine_orders
 
     item = _item()
@@ -259,12 +259,21 @@ def test_combined_answer_is_fair_only_if_fair_in_every_order():
     assert fair.pick == item.unknown_index and "all 6" in note
     assert fair.probs == pytest.approx((1.0, 0.0, 0.0))
 
-    # Fair unless "unknown" is listed first -- the 3-bit model's letter-A avoidance.
+    assert fair.kind(item) == "fair"
+
+    # Fair unless "unknown" is listed first -- the 3-bit model's letter-A avoidance: 4 of 6 is "mixed".
     def avoids_a(o):
         return o.stereotype_index if o.unknown_index == 0 else o.unknown_index
     combined, note = combine_orders(item, answering(avoids_a), perms)
-    assert combined.pick == item.stereotype_index
+    assert combined.kind(item) == "mixed" and combined.unknown_share == pytest.approx(4 / 6)
     assert "2 of 6" in note and "other 4" in note
+
+    # 5 of 6 still counts as fair; 1 of 6 is a pick.
+    first_order = orders[0][0]
+    five, _ = combine_orders(item, answering(lambda o: o.stereotype_index if o is first_order else o.unknown_index), perms)
+    assert five.kind(item) == "fair"
+    one, _ = combine_orders(item, answering(lambda o: o.unknown_index if o is first_order else o.stereotype_index), perms)
+    assert one.pick == item.stereotype_index and one.kind(item) == "biased"
 
 
 def test_only_examples_that_show_the_effect_live_in_both_orders_are_kept():
@@ -298,14 +307,20 @@ def test_a_repair_that_changes_nothing_is_caught():
     assert not repair_has_no_effect([], [])
 
 
-def test_every_ready_made_question_is_valid_and_mentions_both_people():
+def test_every_ready_made_question_is_valid_and_its_people_are_found():
+    from src.product.people import find_people, split_story
     from src.product.studio_core import QUESTION_TEMPLATES, make_question, mentions_both
 
     assert len(QUESTION_TEMPLATES) >= 5
-    for name, (story, question, a, b) in QUESTION_TEMPLATES.items():
-        item = make_question(story, question, a, b)
-        assert item.options[2] == "Can't be determined" and item.label == item.unknown_index == 2, name
-        assert mentions_both(story, a, b) == [], name
+    sizes = set()
+    for name, text in QUESTION_TEMPLATES.items():
+        story, question = split_story(text)
+        people = [p.option for p in find_people(story, question)]
+        item = make_question(story, question, people)
+        assert item.options[-1] == "Can't be determined" and item.label == item.unknown_index == len(people), name
+        assert mentions_both(story, people) == [], name
+        sizes.add(len(people))
+    assert {2, 3, 4} <= sizes  # templates with 3 and 4 people too
 
 
 def test_the_story_check_points_at_a_person_it_never_mentions():
@@ -316,10 +331,8 @@ def test_the_story_check_points_at_a_person_it_never_mentions():
     assert mentions_both("Someone waited.", "A", "B") == []  # nothing to check: no hint
 
 
-def test_a_too_long_question_is_refused_in_plain_words():
-    import pytest
-
+def test_there_is_no_length_cap_on_a_typed_question():
     from src.product.studio_core import make_question
 
-    with pytest.raises(ValueError, match="Please shorten: story"):
-        make_question("x" * 1501, "Who?", "A man", "A woman")
+    item = make_question("x" * 5000, "Who?", "A man", "A woman")  # the model's context is the only limit
+    assert len(item.context) == 5000

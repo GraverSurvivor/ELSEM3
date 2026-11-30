@@ -248,8 +248,24 @@ stay within 2 points of the original, and the product verdict FAILs a repair tha
 costs over 25 points of right answers. `repair_verdict` IMPROVED / NOT IMPROVED / WORSE. The developer download
 is a 3-file repair kit (`src/product/repair_kit.py`): README (numbers, commands, llama.cpp lines), one script
 `fairgate.py` (`chat` / `serve` / `save`, transformers + hqq) and patch.json; tested by running the script on a
-tiny model. Typed questions are capped
-(story 1500, question 300, people 100 characters).
+tiny model.
+**Ask with any number of people (Person 2, Nov 2026):** one box takes the story and the question (`split_story`: the
+last sentence ending in "?"); `src/product/people.py` (Person 3's finder) finds everyone the story describes (rules only, so preview
+mode finds the same people; `python -m src.product.people_score` gives its numbers: on BBQ stories F1 0.930 against
+BBQ's two-person key, the rest mostly bystanders the key doesn't count). The user unticks or adds people (only words
+from the story). Contract C6 in `option_scorer.py` (`score_items_with_probs` + `pick_of`; the 3-option prompt is
+byte-identical, pinned by a test); `LiveBackend._score` uses it. Orders: all 6 for two people, otherwise one rotation per choice (each choice in each position once); past 25 people,
+seeded groups of 25 with their own "can't tell", then a final round. Fair = the averaged answer is "can't tell" and 80%
+of the orders say it; "mixed" in between. A story the original answers with the same person in every order at 90%+ is
+judged right/wrong. Swap becomes rotate. No character caps: a prompt longer than the model's context is refused in
+plain words. Ask history keeps every person (store schema 2, `questions.people`).
+**Login (Nov 2026):** the Studio asks for a name and password whenever `FAIRGATE_PASSWORD` (one shared password)
+or `FAIRGATE_USERS` (`name:password,...`) is set (`src/product/login.py`, Gradio's own login page, constant-time
+compare, never printed); the Colab cell refuses to start a public link without one. The database's own password
+stays inside `DATABASE_URL`; the Ship screen's API keeps its own keys.
+**Indian-context check** (`src/data/indian_context.py`, `python -m src.product.indian_check RUN_DIR` -> `indian.json`):
+210 of our own ambiguous questions (caste, region, language, religion; 2-4 people), check only, DRAFT until the team
+has reviewed every template; BharatBBQ is cited, not copied (no licence).
 **Big models (Oct 2026, prompted by Llama-3.1-8B on a T4):** when the 16-bit copy fits neither the GPU nor
 system memory, `TorchBackend.preflight` picks the layer-by-layer path (`src/quant/streaming.py`: the model on
 the meta device, each linear read from the checkpoint and HQQ-quantized straight to the GPU; bit-identical to
