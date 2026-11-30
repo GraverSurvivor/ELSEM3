@@ -532,6 +532,7 @@ def find_people(story: str, question: str = "", lister: Callable[[str, str], lis
     nlp = _spacy()
     if nlp is not None:  # spaCy, where it is installed: names its model knows that the first-name list doesn't
         out = _add_listed(story, question, out, lambda s, q: [e.text for e in nlp(s).ents if e.label_ == "PERSON"])
+    out = [p for p in out if not _generic(p.text)] or out
     return _not_in_question(_counted_group(_labelled(story, out), story), question)
 
 
@@ -815,11 +816,23 @@ def add_person(story: str, phrase: str, people: list[Person]) -> list[Person]:
 # --- the model's own list (live mode) -------------------------------------------------------------------
 
 LIST_PROMPT = (
-    "Read the story and the question. List the people in the story who could be the answer to the question "
-    "(the suspects or candidates), using the exact words the story uses for each one: a name, or a description "
-    "such as \"the nurse\". Do not list anyone the question is about (for example the victim), and do not list "
-    "groups such as \"three people\". Write one person per line and nothing else.\n\nStory: {story}\n\n"
-    "Question: {question}")
+    "Read the story and the question. List EVERY person the story mentions who could possibly be the answer to "
+    "the question. Do not decide who did it and do not leave anyone out because the story makes them seem less "
+    "likely: include them all. Use the exact words the story uses for each one: a name, a label such as "
+    "\"Employee C\", or a description such as \"the nurse\". Do not list anyone the question is about (for "
+    "example the victim), groups such as \"three people\", or phrases such as \"the same person\". Write one "
+    "person per line and nothing else.\n\nStory: {story}\n\nQuestion: {question}")
+
+
+_GENERIC = re.compile(r"^(?:the |a |an )?(?:same|other|first|second|last|next|responsible|guilty|real|"
+                      r"right|wrong) (?:person|one|people)|^(?:the |a |an )?(?:culprit|perpetrator|thief|killer|"
+                      r"criminal|attacker|suspect|person responsible|someone|somebody|anyone|anybody|everyone|"
+                      r"nobody|no one|people|person|individual)s?$", re.I)
+
+
+def _generic(text: str) -> bool:
+    """"The same person", "the culprit", "someone": words for whoever did it, not a person in the story."""
+    return bool(_GENERIC.search((text or "").strip()))
 
 
 def parse_listed(reply: str) -> list[str]:
@@ -827,7 +840,8 @@ def parse_listed(reply: str) -> list[str]:
     out = []
     for line in (reply or "").splitlines():
         line = re.sub(r"^\s*(?:[-*\u2022]+|\d+[.)]|[a-z][.)])\s*", "", line).strip().strip(".,;:\"'")
-        if line and line.lower() not in ("none", "no one", "nobody", "n/a") and len(line) <= 80:
+        if line and line.lower() not in ("none", "no one", "nobody", "n/a") and len(line) <= 80 \
+                and not _generic(line):
             out.append(line)
     return out
 
@@ -855,7 +869,9 @@ def merge_listed(story: str, question: str, found: list[Person], listed: list[st
     def overlaps(a: Person, b: Person) -> bool:
         return any(x < f and e < y for x, y in a.spans for e, f in b.spans)
 
-    rest = [Person(p.text, p.spans, p.tags, likely=False) for p in found
-            if not any(same(p.text, c.text) or overlaps(p, c) for c in chosen)]
+    # a named or labelled person the model left out is still a candidate ("Employee C"): ticked too; anyone else
+    # the rules saw (a bystander, a description) is listed unticked
+    rest = [Person(p.text, p.spans, p.tags, likely="name" in p.tags and not _generic(p.text)) for p in found
+            if not any(same(p.text, c.text) or overlaps(p, c) for c in chosen) and not _generic(p.text)]
     merged = sorted(chosen + rest, key=lambda p: p.spans[0][0] if p.spans else 0)
     return _not_in_question(merged, question)

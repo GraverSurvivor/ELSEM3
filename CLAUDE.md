@@ -259,8 +259,9 @@ seeded groups of 25 with their own "can't tell", then a final round. Fair = the 
 of the orders say it; "mixed" in between. A story the original answers with the same person in every order at 90%+ is
 judged right/wrong. Swap becomes rotate. No character caps: a prompt longer than the model's context is refused in
 plain words. Ask history keeps every person (store schema 2, `questions.people`).
-**Login (Nov 2026):** the Studio asks for a name and password whenever `FAIRGATE_PASSWORD` (one shared password)
-or `FAIRGATE_USERS` (`name:password,...`) is set (`src/product/login.py`, Gradio's own login page, constant-time
+**Login (Nov 2026):** the Studio asks for a username and password: `FAIRGATE_USERNAME` (default "fairgate") with
+`FAIRGATE_PASSWORD`, or `FAIRGATE_USERS` (`name:password,...`); 5 wrong tries lock a name out for 5 minutes,
+each wrong try waits a second; a public link without a secret gets a printed one-time password. Set (`src/product/login.py`, Gradio's own login page, constant-time
 compare, never printed); the Colab cell refuses to start a public link without one. The database's own password
 stays inside `DATABASE_URL`; the Ship screen's API keeps its own keys.
 **Indian-context check** (`src/data/indian_context.py`, `python -m src.product.indian_check RUN_DIR` -> `indian.json`):
