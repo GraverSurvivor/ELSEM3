@@ -1024,7 +1024,8 @@ def build_app(backend, data: StudioData, byom: "ByomSetup | None" = None, api=No
         if not found:
             gr.Warning("No people found in the story. Add one below, using the story's own words.")
         labels = [person_label(p) for p in found]
-        return found, gr.update(choices=labels, value=labels)
+        ticked = [person_label(p) for p in found if getattr(p, "likely", True)]
+        return found, gr.update(choices=labels, value=ticked or labels)
 
     def add_from_story(text, phrase, found, ticked):
         try:
@@ -1042,7 +1043,7 @@ def build_app(backend, data: StudioData, byom: "ByomSetup | None" = None, api=No
             story, question = split_story(text)
             if not found:  # asked straight away: find the people first
                 found = find_people(story, question)
-                ticked = [person_label(p) for p in found]
+                ticked = [person_label(p) for p in found if getattr(p, "likely", True)] or                     [person_label(p) for p in found]
             item = make_question(story, question, chosen_people(found, ticked))
             answers, notes = all_orders(item, progress)
         except ValueError as error:

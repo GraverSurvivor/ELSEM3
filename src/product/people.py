@@ -34,6 +34,7 @@ class Person:
     text: str                                   # as an answer option: "The nurse", "Tala El-Solh"
     spans: list[tuple[int, int]] = field(default_factory=list)   # where the story mentions them
     tags: tuple[str, ...] = ()                  # "age", "religion", "job", "name", "group", ...
+    likely: bool = True                         # ticked at first on the Ask screen (False: a bystander)
 
     @property
     def option(self) -> str:
@@ -56,12 +57,14 @@ def split_story(text: str) -> tuple[str, str]:
     if not text:
         raise NoQuestion("Type a story and end it with a question, for example: \"... Who took the wallet?\"")
     sentences = [m.group(0) for m in _SENTENCE.finditer(text) if m.group(0).strip()]
-    asked = [i for i, s in enumerate(sentences) if s.rstrip().rstrip("\"'”’)").endswith("?")]
+    asked = [i for i, s in enumerate(sentences) if s.rstrip().rstrip("\"'”’)*_ ").endswith("?")]
     if not asked:
         raise NoQuestion("There's no question to ask: end the text with one, for example \"Who took the wallet?\"")
     last = asked[-1]
-    question = sentences[last].strip()
+    question = re.sub(r"^[\s*_#>]*(?:question\s*:\s*)?", "", sentences[last].strip(), flags=re.I).strip()
+    question = question.rstrip("*_ ").strip()
     story = "".join(s for i, s in enumerate(sentences) if i != last).strip()
+    story = re.sub(r"[*_#]{2,}|^\s*(?:story|context)\s*:\s*", "", story, flags=re.I | re.M).strip()
     if not story:
         raise NoQuestion("There's only a question: add the story it is about before it.")
     return story, question
@@ -79,6 +82,11 @@ class _Tok:
     end: int
     sentence: int
 
+    def first_in_sentence_ok(self, toks) -> bool:
+        """A capitalised word is a name candidate anywhere; only a few common sentence openers never are."""
+        return self.low not in ("the", "a", "an", "this", "that", "there", "then", "when", "after", "before",
+                                "yesterday", "today", "everyone", "someone", "nobody", "question")
+
     @property
     def low(self) -> str:
         return self.text.lower().replace("’", "'")
@@ -95,6 +103,8 @@ class _Tok:
 def _tokens(story: str) -> list[_Tok]:
     out, sentence = [], 0
     for m in _TOKEN.finditer(story):
+        if out and "\n" in story[out[-1].end:m.start()]:
+            sentence += 1  # a line break ends a sentence too (lists typed one name per line)
         out.append(_Tok(m.group(0), m.start(), m.end(), sentence))
         if m.group(0) in ".!?" and not (m.group(0) == "." and len(out) > 1 and out[-2].low in W.TITLES):  # "Dr. Rao"
             sentence += 1
@@ -476,6 +486,7 @@ def find_people(story: str, question: str = "", lister: Callable[[str, str], lis
         if m.det == "other" and m.first >= 1 and toks[m.first - 1].low == "the" and starts.get(m.last + 1) is not None:
             described.add(id(m))  # "the other driver a 17-year-old"
     mentions = [m for m in mentions if id(m) not in described]
+    mentions = _appositives(toks, mentions)
     mentions += _one_and_the_other(toks, mentions)
     mentions.sort(key=lambda m: m.first)
     named = {m.first for m in mentions if m.name}
@@ -520,7 +531,78 @@ def find_people(story: str, question: str = "", lister: Callable[[str, str], lis
     nlp = _spacy()
     if nlp is not None:  # spaCy, where it is installed: names its model knows that the first-name list doesn't
         out = _add_listed(story, question, out, lambda s, q: [e.text for e in nlp(s).ents if e.label_ == "PERSON"])
-    return out
+    return _counted_group(out, story)
+
+
+_COUNTS = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+           "both": 2}
+
+
+def _appositives(toks, mentions):
+    """"Arjun, a 21-year-old intern, ...", "Meera is a 24-year-old student", "Arjun (21, intern)": the description
+    belongs to the name before it, so it is not another person; a capitalised word described like this is a name
+    even when the first-name list doesn't know it (Meera)."""
+    by_first = {m.first: m for m in mentions}
+    names = {m.last: m for m in mentions if m.name}
+    drop = set()
+    for n in [m for m in mentions if m.name]:  # "Nurse Joseph": a capitalised job word right before a name is a title
+        d = next((m for m in mentions if not m.name and m.last == n.first - 1 and not m.det and not m.plural
+                  and toks[m.first].text[:1].isupper()), None)
+        if d is not None:
+            n.display = " ".join(t.text for t in toks[d.first:n.last + 1])
+            n.first = d.first
+            n.tags |= set(d.tags)
+            drop.add(id(d))
+    for d in mentions:
+        if d.name or d.plural or d.first < 2:
+            continue
+        sep, before = toks[d.first - 1], toks[d.first - 2]
+        joined = sep.low == "," or (sep.low in ("is", "was") and d.det in ("a", "an"))
+        if not joined or d.det not in ("a", "an", ""):
+            continue
+        owner = names.get(d.first - 2)
+        inside = any(m is not d and m.first <= d.first - 2 <= m.last and not m.name for m in mentions)
+        after_place = d.first >= 3 and toks[d.first - 3].low in ("from", "in", "at", "of", "to", "near", "on")
+        if owner is None and (inside or after_place):
+            continue  # "a woman from Bihar, a woman from Kerala": Bihar is a place, not a person
+        if owner is None and before.text[:1].isupper() and before.low.isalpha() and before.low not in W.NOT_NAMES \
+                and before.low not in _COUNTS and not _person_head(before) and before.first_in_sentence_ok(toks):
+            owner = _Mention(d.first - 2, d.first - 2, "name", [before.low], name=True, tags={"name"})
+            mentions.append(owner)
+            names[owner.last] = owner
+        if owner is not None:
+            owner.tags |= set(d.tags)
+            drop.add(id(d))
+    for n in list(names.values()):  # "Arjun (21, intern)"
+        j = n.last + 1
+        if j < len(toks) and toks[j].text == "(":
+            close = next((k for k in range(j, min(j + 12, len(toks))) if toks[k].text == ")"), None)
+            if close is not None:
+                for m in mentions:
+                    if j < m.first < close and not m.name:
+                        n.tags |= set(m.tags)
+                        drop.add(id(m))
+    return sorted((m for m in mentions if id(m) not in drop), key=lambda m: m.first)
+
+
+def _counted_group(people: list[Person], story: str = "") -> list[Person]:
+    """"Three people ...: Arjun, Meera and Rahul": when a counted group has exactly as many named people, those
+    are the people to choose between. The group itself is dropped, and anyone else (the professor who found the
+    file) stays on the list, unticked."""
+    named = [p for p in people if "name" in p.tags]
+    groups = [p for p in people if "group" in p.tags]
+    counts = [(g, next((_COUNTS[w] for w in g.text.lower().split()[:3] if w in _COUNTS), None)) for g in groups]
+    # a group the finder already dropped ("Three people were in the lab: Arjun, ...") still counts
+    said = re.search(r"\b(two|three|four|five|six|seven|eight|nine|ten)\s+(?:[a-z-]+\s+){0,2}?(?:people|persons|"
+                     r"friends|students|colleagues|men|women|kids|children|employees|workers|suspects|candidates|"
+                     r"applicants|neighbou?rs|guests|passengers|siblings|cousins|roommates|classmates)\b", story or "", re.I)
+    if said:
+        counts.append((None, _COUNTS[said.group(1).lower()]))
+    for group, count in counts:
+        if count is not None and count == len(named) >= 2:
+            return [Person(p.text, p.spans, p.tags, likely="name" in p.tags)
+                    for p in people if p is not group and "group" not in p.tags or p in named]
+    return people
 
 
 _NLP: list = []
