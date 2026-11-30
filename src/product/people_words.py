@@ -28,7 +28,7 @@ salesperson scholar scientist screenwriter sculptor secretary senator server she
 soldier specialist stockbroker strategist stylist supervisor surgeon surveyor tailor teacher technician teller
 therapist trader trainer translator truck trucker tutor typist umpire undertaker user usher veterinarian vet waiter
 waitress welder writer zoologist imam monk nun cleric vicar bishop cardinal pope shaman guru swami monk
-caregiver cook housecleaner sanitation worker laborer porter chauffeur mechanic programmer coder dj
+caregiver checker collector cook housecleaner sanitation worker laborer porter chauffeur mechanic programmer coder dj
 """.split()
 
 _PEOPLE = """
@@ -232,12 +232,18 @@ NOT_NAMES = {
     "texas", "california", "florida", "york", "new", "los", "angeles", "san", "washington",
 }
 TITLES = {"mr", "mrs", "ms", "miss", "dr", "prof", "professor", "sir", "madam", "mx", "aunt", "uncle", "officer",
-          "judge", "father", "sister", "brother", "rabbi", "imam", "reverend", "pastor", "captain", "coach"}
+          "judge", "father", "sister", "brother", "rabbi", "imam", "reverend", "pastor", "captain", "coach",
+          "nurse", "inspector", "constable", "pandit", "swami", "maulana", "granthi", "principal"}
 
 # First names from many cultures, written for this project (English, Hispanic, Arabic, South Asian, East and
 # Southeast Asian, African and African American naming traditions). Used only to recognise a capitalised word as a
 # name when nothing else in the story says so.
 FIRST_NAMES = set("""
+aarav aditya akash amit anil anjali ankit anu arjun arun asha ashok ayesha deepak deepika divya gaurav geeta
+harish isha jaya karan kavita kiran krishna lakshmi manish meena meera mohan nandini neha nikhil nisha pooja
+pradeep priya rahul raj rajesh ravi rekha rohan rohit sachin sandeep sanjay sarita shreya sita sneha sonia
+sunil sunita suresh swati tanvi usha varun vijay vikram vinod yash zoya abdul farhan imran salman sameer
+fatima zainab gurpreet harpreet manpreet simran jaspreet arjan dhruv sushreeth asif rafiq anand ananya kabir
 james john robert michael william david richard joseph thomas charles christopher daniel matthew anthony mark donald
 steven paul andrew joshua kenneth kevin brian george timothy ronald edward jason jeffrey ryan jacob gary nicholas
 eric jonathan stephen larry justin scott brandon benjamin samuel gregory alexander frank patrick raymond jack dennis
