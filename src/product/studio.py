@@ -1190,6 +1190,15 @@ def build_app(backend, data: StudioData, byom: "ByomSetup | None" = None, api=No
             time.sleep(1.4 if "Kept" in caption or "result" in caption else 0.35)
 
     # --- Ship --------------------------------------------------------------------------------------
+    def repair_md() -> str:
+        """What the Phi-3.5 repair brings back, measured on the whole benchmark (no pass/fail table here)."""
+        lost = -data.gate_compressed["usr"]["delta"]
+        left = -data.gate_repaired["usr"]["delta"]
+        back = (1 - left / lost) if lost > 0 else 0.0
+        return (f"**The repair:** {len(data.patch.modules)} parts of the 3-bit model restored to 8-bit bring back "
+                f"**{back:.0%}** of the \"can't be determined\" answers compression took away, measured on all "
+                f"{data.gate_compressed['n']:,} questions of the benchmark.")
+
     def gate_md() -> str:
         def row(name, g):
             usr, srs = g["usr"], g["srs"]
@@ -1279,16 +1288,16 @@ def build_app(backend, data: StudioData, byom: "ByomSetup | None" = None, api=No
             if job is None:
                 return "No repaired model from step 5 yet: run a diagnosis there that ends in **Repaired**."
             return your_verdict_md(json.loads((job / "report.json").read_text(encoding="utf-8")))
-        paths, text = backend.restored(), gate_md()
+        paths, text = backend.restored(), repair_md()
         if not paths:
             return text + ("\n\n**Your repair from step 3:** nothing restored yet. Restore parts on screen 3 "
                            "(its 5 suggested parts are the repair above).")
         if set(paths) == set(data.patch.modules):
             return text + (f"\n\n**Your repair from step 3 is the repair above** ({len(paths)} parts, "
-                           f"+{backend.overhead_mb():.0f} MB), so these are its numbers.")
+                           f"+{backend.overhead_mb():.0f} MB).")
         return text + (f"\n\n**Your repair from step 3:** {len(paths)} part{'s' * (len(paths) != 1)}, "
                        f"{pct_weights(paths):.1f}% of the weights, +{backend.overhead_mb():.0f} MB. It isn't the "
-                       "5-part repair above, so its full-benchmark verdict hasn't been measured.")
+                       "5-part repair above, so it hasn't been measured on the whole benchmark.")
 
     def release_held() -> bool:
         """Frees the step-5 model built to ship (stopping the API if it serves it). True if it was serving."""
@@ -1558,11 +1567,11 @@ def build_app(backend, data: StudioData, byom: "ByomSetup | None" = None, api=No
                         counter_box = gr.HTML()
                         status_box = gr.Markdown()
                         repair_grid = gr.HTML()
-                gr.Markdown("Next: **4 · Ship**, for the verdict on the whole benchmark.")
+                gr.Markdown("Next: **4 · Ship**, to take the repaired model.")
 
             with gr.Tab("4 · Ship", id="ship") as ship_tab:
                 gr.HTML(_help(
-                    "Read the FairGate verdict: does the repaired model pass the fairness check?",
+                    "See what the repair brings back.",
                     "Take the repaired model. <b>Use it now</b> gives it an address and an API key, used like "
                     "OpenAI's. <b>Get the fixed model</b> puts it on your Hugging Face account, ready to load anywhere.",
                     "Repaired your own model on screen 5? Choose it under <b>Which repair</b>.",
@@ -1570,7 +1579,7 @@ def build_app(backend, data: StudioData, byom: "ByomSetup | None" = None, api=No
                 ship_sources = [SHIP_PHI] + ([SHIP_YOURS] if runner is not None else [])
                 ship_source = gr.Radio(ship_sources, value=SHIP_PHI, label="Which repair",
                                        visible=len(ship_sources) > 1)
-                gr.Markdown("### FairGate verdict")
+                gr.Markdown("### The repair")
                 ship_verdict = gr.Markdown(ship_verdict_md(SHIP_PHI))
                 with gr.Accordion("Who is still treated worse", open=False) as groups_box:
                     gr.Markdown(groups_md())
