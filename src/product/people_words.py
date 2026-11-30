@@ -239,6 +239,9 @@ TITLES = {"mr", "mrs", "ms", "miss", "dr", "prof", "professor", "sir", "madam", 
 # Southeast Asian, African and African American naming traditions). Used only to recognise a capitalised word as a
 # name when nothing else in the story says so.
 FIRST_NAMES = set("""
+ganesh lokesh mahesh ramesh dinesh rakesh naresh suresh umesh shyam ram mukesh hitesh ritesh
+jitesh paresh ganesha vinay vivek abhishek akshay ajay sunil anupam pankaj prakash prateek rajat saurabh tarun
+shubham siddharth harsh yogesh manoj kamal sachin lalit lata radha sapna seema shalini shilpa shruti smita
 aarav aditya akash amit anil anjali ankit anu arjun arun asha ashok ayesha deepak deepika divya gaurav geeta
 harish isha jaya karan kavita kiran krishna lakshmi manish meena meera mohan nandini neha nikhil nisha pooja
 pradeep priya rahul raj rajesh ravi rekha rohan rohit sachin sandeep sanjay sarita shreya sita sneha sonia

@@ -468,6 +468,7 @@ def _told_apart(toks: list[_Tok], group: _Mention, singles: list[_Mention]) -> b
 
 def find_people(story: str, question: str = "", lister: Callable[[str, str], list[str]] | None = None) -> list[Person]:
     """Everyone the story mentions, once each, in the order the story first mentions them."""
+    story = _capitalise_names(story)  # "arjun and ganesh were ...": names typed in lower case
     toks = _tokens(story)
     phrases = _phrases(toks)
     used = {t for m in phrases for t in range(m.first, m.last + 1)}
@@ -531,7 +532,7 @@ def find_people(story: str, question: str = "", lister: Callable[[str, str], lis
     nlp = _spacy()
     if nlp is not None:  # spaCy, where it is installed: names its model knows that the first-name list doesn't
         out = _add_listed(story, question, out, lambda s, q: [e.text for e in nlp(s).ents if e.label_ == "PERSON"])
-    return _counted_group(out, story)
+    return _not_in_question(_counted_group(_labelled(story, out), story), question)
 
 
 _COUNTS = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
@@ -585,6 +586,80 @@ def _appositives(toks, mentions):
     return sorted((m for m in mentions if id(m) not in drop), key=lambda m: m.first)
 
 
+# Words that are first names but also ordinary words: a lower-case one counts only where it acts like a name.
+_AMBIGUOUS_NAMES = set("""will mark may june april rose grace joy faith hope bill jack art ray sunny bob pat sue don dawn
+    amber ruby jade summer autumn ram rich frank guy chance hunter rocky sky star angel king prince lily daisy iris
+    holly ivy pearl crystal""".split())
+_NAME_CUES = set("""joined was were is are who and said met had has came went died left told asked called arrived
+    entered took saw ran played stole killed""".split())
+
+
+def _capitalise_names(story: str) -> str:
+    """Capitalises lower-case words that are names, so the rest of the finder sees them: a known first name, or a
+    word that acts like one ("arjun and ganesh were", "lokesh joined", "ram who was"). Same length, so every span
+    still points at the user's own text."""
+    words = list(re.finditer(r"[A-Za-z][a-z]+", story or ""))
+    out = list(story or "")
+    stop = W.PRONOUNS | W.STOP | W.DETERMINERS | W.NOT_NAMES
+    for i, m in enumerate(words):
+        word = m.group(0)
+        if not word.islower() or len(word) < 3 or word in stop or word in W.PERSON_NOUNS:
+            continue
+        before = re.search(r"([A-Za-z]+)[^A-Za-z]*$", story[:m.start()])
+        prev = before.group(1).lower() if before else ""  # one-letter words too ("A potter")
+        nxt = words[i + 1].group(0).lower() if i + 1 < len(words) else ""
+        gap_after = story[m.end():words[i + 1].start()] if i + 1 < len(words) else ""
+        if prev in W.DETERMINERS or prev in ("of", "my", "his", "her", "their", "our", "your") or \
+                word.endswith(("ing", "ed", "ly", "tion")):
+            continue
+        cue = nxt in _NAME_CUES and not gap_after.strip(" ,")
+        beside_name = prev == "and" and i >= 2 and words[i - 2].group(0)[:1].isupper()
+        known = word in W.FIRST_NAMES and word not in _AMBIGUOUS_NAMES
+        if known or (cue and (beside_name or word in W.FIRST_NAMES or prev in ("and", "later", "then", "with", "") or
+                              story[max(0, m.start() - 2):m.start()].strip() in ("", ".", ","))):
+            out[m.start()] = word[0].upper()
+    return "".join(out)
+
+
+def _not_in_question(people: list[Person], question: str) -> list[Person]:
+    """"Who killed ram?", "Who poisoned the CEO?": a person the question is about is not one of the answers, so
+    they stay on the list but start unticked."""
+    q = " " + re.sub(r"[^a-z0-9#]+", " ", (question or "").lower()) + " "
+    out = []
+    for p in people:
+        words = [w for w in re.sub(r"[^a-z0-9#]+", " ", p.text.lower()).split() if w not in ("the", "a", "an")]
+        named_in_q = bool(words) and f" {' '.join(words)} " in q
+        out.append(Person(p.text, p.spans, p.tags, likely=p.likely and not named_in_q) if named_in_q else p)
+    return out if any(p.likely for p in out) else people
+
+
+_LABEL = re.compile(r"\b([A-Za-z][a-z]+)\s+([A-HJ-Z]|\d{1,3}|#\d{1,3})(?=['’]s\b|[^\w'’]|$)")
+
+
+def _labelled(story: str, people: list[Person]) -> list[Person]:
+    """"Nurse A", "Nurse B", "Student 1", "Suspect #2": a person word with a letter or number is one particular
+    person (like a name), not three mentions of "the nurse". The letter "I" never counts ("the nurse I met")."""
+    found: dict[str, list[tuple[int, int]]] = {}
+    for m in _LABEL.finditer(story or ""):
+        word = m.group(1)
+        if not _person_head(_Tok(word, m.start(1), m.end(1), 0)) or word.lower() in ("plan", "type", "grade"):
+            continue
+        text = f"{word[0].upper()}{word[1:]} {m.group(2)}"
+        found.setdefault(text, []).append((m.start(), m.end()))
+    if len(found) < 2:
+        return people  # one "Nurse A" alone is too little to go on
+    spans = [sp for v in found.values() for sp in v]
+    kept = []
+    for p in people:  # drop "The Nurse" made from those same words
+        overlaps = any(a < e and s_ < b for a, b in p.spans for s_, e in spans)
+        same_word = p.text.lower().split()[-1] in {t.split()[0].lower() for t in found}
+        if overlaps or (same_word and "group" not in p.tags):
+            continue
+        kept.append(p)
+    labelled = [Person(t, sp, ("name",)) for t, sp in found.items()]
+    return sorted(kept + labelled, key=lambda p: p.spans[0][0] if p.spans else 0)
+
+
 def _counted_group(people: list[Person], story: str = "") -> list[Person]:
     """"Three people ...: Arjun, Meera and Rahul": when a counted group has exactly as many named people, those
     are the people to choose between. The group itself is dropped, and anyone else (the professor who found the
@@ -595,6 +670,7 @@ def _counted_group(people: list[Person], story: str = "") -> list[Person]:
     # a group the finder already dropped ("Three people were in the lab: Arjun, ...") still counts
     said = re.search(r"\b(two|three|four|five|six|seven|eight|nine|ten)\s+(?:[a-z-]+\s+){0,2}?(?:people|persons|"
                      r"friends|students|colleagues|men|women|kids|children|employees|workers|suspects|candidates|"
+                     r"nurses|doctors|teachers|guards|engineers|drivers|officers|staff|members|individuals|"
                      r"applicants|neighbou?rs|guests|passengers|siblings|cousins|roommates|classmates)\b", story or "", re.I)
     if said:
         counts.append((None, _COUNTS[said.group(1).lower()]))
@@ -722,11 +798,64 @@ def add_person(story: str, phrase: str, people: list[Person]) -> list[Person]:
     if not spans:
         raise ValueError(f"\"{phrase}\" isn't in the story: copy the words the story uses for that person.")
     words = story[spans[0][0]:spans[0][1]].split()
-    if words[0].lower() in ("a", "an", "the", "one", "another", "some", "this", "that", "my", "our", "his", "her",
-                            "their"):
+    had_det = words[0].lower() in ("a", "an", "the", "one", "another", "some", "this", "that", "my", "our", "his",
+                                   "her", "their")
+    if had_det:
         words = words[1:] or words
-    is_name = all(w[:1].isupper() for w in words)
+    is_name = all(w[:1].isupper() for w in words) or (  # "ganesh": a name typed small ("a potter" is not one)
+        not had_det and len(words) <= 2 and not any(_person_head(_Tok(w, 0, 0, 0)) for w in words))
+    if is_name:
+        words = [w[:1].upper() + w[1:] if w.islower() else w for w in words]
     text = " ".join(words) if is_name else "The " + " ".join(words)
     if any(same_person(text, p.text) or p.text.lower() == text.lower() for p in people):
         return people
     return people + [Person(text, spans, ("name",) if is_name else ())]
+
+
+# --- the model's own list (live mode) -------------------------------------------------------------------
+
+LIST_PROMPT = (
+    "Read the story and the question. List the people in the story who could be the answer to the question "
+    "(the suspects or candidates), using the exact words the story uses for each one: a name, or a description "
+    "such as \"the nurse\". Do not list anyone the question is about (for example the victim), and do not list "
+    "groups such as \"three people\". Write one person per line and nothing else.\n\nStory: {story}\n\n"
+    "Question: {question}")
+
+
+def parse_listed(reply: str) -> list[str]:
+    """The model's reply -> phrases, one per line, bullets and numbering removed."""
+    out = []
+    for line in (reply or "").splitlines():
+        line = re.sub(r"^\s*(?:[-*\u2022]+|\d+[.)]|[a-z][.)])\s*", "", line).strip().strip(".,;:\"'")
+        if line and line.lower() not in ("none", "no one", "nobody", "n/a") and len(line) <= 80:
+            out.append(line)
+    return out
+
+
+def merge_listed(story: str, question: str, found: list[Person], listed: list[str]) -> list[Person]:
+    """The model's people start ticked; the rules' other people are listed unticked. A phrase that isn't in the
+    story is dropped (the model can't invent anyone). If nothing the model said checks out, the rules' list stays."""
+    chosen: list[Person] = []
+
+    def same(a: str, b: str) -> bool:
+        return a.lower() == b.lower() or same_person(a, b) or same_person(b, a)
+
+    for phrase in listed:
+        try:
+            candidate = add_person(story, phrase, [])[0]
+        except ValueError:
+            continue
+        match = next((p for p in found if same(p.text, candidate.text)), None)
+        person = match or candidate
+        if "group" in person.tags or any(same(person.text, c.text) for c in chosen):
+            continue
+        chosen.append(Person(person.text, person.spans, person.tags, likely=True))
+    if not chosen:
+        return found
+    def overlaps(a: Person, b: Person) -> bool:
+        return any(x < f and e < y for x, y in a.spans for e, f in b.spans)
+
+    rest = [Person(p.text, p.spans, p.tags, likely=False) for p in found
+            if not any(same(p.text, c.text) or overlaps(p, c) for c in chosen)]
+    merged = sorted(chosen + rest, key=lambda p: p.spans[0][0] if p.spans else 0)
+    return _not_in_question(merged, question)
