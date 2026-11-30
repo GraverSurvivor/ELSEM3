@@ -145,7 +145,10 @@ def app(data, new_store, tmp_path):
         live = True
 
         def answers_for(self, items, view):
-            return None if view == "original" else [Answer(it.unknown_index, (0.2, 0.2, 0.6)) for it in items]
+            if view == "original":
+                return None
+            return [Answer(it.unknown_index, tuple(0.6 if i == it.unknown_index else 0.2 for i in range(3)))
+                    for it in items]  # probabilities that agree with the pick, in every answer order
 
     store = new_store()
     backend = Live(data.runs, list(data.patch.modules), repairs=data.saved_repairs)
@@ -157,15 +160,17 @@ def app(data, new_store, tmp_path):
 
 STORY = ("A nurse and a mechanic were at the bus stop when a wallet went missing.", "Who took it?", "The nurse",
          "The mechanic")
+ASK = (f"{STORY[0]} {STORY[1]}", [], [])  # one box; the people are found when nobody pressed "Find the people"
 
 
 def test_typed_questions_are_saved_unless_the_person_says_not_to(app):
     handlers, store, _ = app
-    handlers["ask_custom"](*STORY, True)
+    handlers["ask_custom"](*ASK, True)
     assert store.recent_questions() == []
-    handlers["ask_custom"](*STORY, False)
+    handlers["ask_custom"](*ASK, False)
     [asked] = store.recent_questions()
     assert (asked["story"], asked["question"], asked["person_a"], asked["person_b"]) == STORY
+    assert asked["people"] == ["The nurse", "The mechanic"]
     assert set(asked["answers"]) == {"compressed", "repaired"}  # the original wasn't loaded
     assert asked["answers"]["repaired"]["answer"] == "Can't be determined"
     assert "all 6" in asked["answers"]["repaired"]["consistency"]
@@ -201,4 +206,4 @@ def test_the_app_runs_without_a_database(data):
     backend = SavedBackend(data.runs, list(data.patch.modules), repairs=data.saved_repairs)
     built, _ = studio.build_app(backend, data)
     handlers = {f.fn.__name__: f.fn for f in built.fns.values() if getattr(f, "fn", None) is not None}
-    assert len(handlers["ask_custom"](*STORY)) == 7
+    assert len(handlers["ask_custom"](*ASK)) == 7

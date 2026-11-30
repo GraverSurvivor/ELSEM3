@@ -389,11 +389,14 @@ class Store:
     # Ask and API history ---------------------------------------------------------------------------
 
     def save_question(self, story: str, question: str, person_a: str, person_b: str, answers: dict[str, dict],
-                      *, run_id: str | None = None, model_name: str = "") -> str:
-        """A typed question and what each model answered: view -> {"pick", "answer", "consistency", "probs"}."""
+                      *, people: list[str] | None = None, run_id: str | None = None, model_name: str = "") -> str:
+        """A typed question and what each model answered: view -> {"pick", "answer", "consistency", "probs"}.
+        `people`: every person who was a choice (any number); person_a / person_b stay the first two."""
         row_id = str(uuid.uuid4())
+        people = list(people) if people is not None else [p for p in (person_a, person_b) if p]
         row = {"id": row_id, "run_id": run_id, "model_name": model_name, "story": story, "question": question,
-               "person_a": person_a, "person_b": person_b, "asked_at": utcnow(), "asked_by": self.ran_by}
+               "person_a": person_a, "person_b": person_b, "people": people, "asked_at": utcnow(),
+               "asked_by": self.ran_by}
         rows = [{"id": records.stable_id(row_id, view), "question_row_id": row_id, "view": view,
                  "pick": answer.get("pick"), "answer": answer.get("answer"),
                  "consistency": answer.get("consistency"), "probs": answer.get("probs")}

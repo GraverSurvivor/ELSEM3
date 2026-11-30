@@ -301,3 +301,6 @@ store.delete_run(run_id)                                # the record; nothing on
   with its own method, bits and precision.
 * Compare methods jobs (C9, `"kind": "compare"`) are not diagnoses: `JobRunner` and the importer don't record them.
 * Tests: `pytest tests/db`; with `TEST_DATABASE_URL` the same tests also run on Postgres, in a throw-away schema.
+
+Typed Ask questions: `Store.save_question(story, question, person_a, person_b, answers, people=[...])` keeps every
+person (schema version 2 adds `questions.people`, upgraded in place; person_a / person_b stay the first two).

@@ -185,6 +185,8 @@ proves no frozen number changed.
 
 ## Presenting: FairGate Studio
 
+Secrets first (key icon in Colab, notebook access on): `GITHUB_TOKEN`, and `FAIRGATE_PASSWORD` (the app's
+login; or `FAIRGATE_USERS` = `name:password,...`); optional `DATABASE_URL`, `HF_TOKEN`.
 Open `notebooks/fairgate_studio.ipynb` in Colab (T4 GPU) **at least 15 minutes before** the
 presentation and run it top to bottom. It prints a public link once the models are loaded (about
 8-10 minutes). Suggested flow, about 6 minutes:

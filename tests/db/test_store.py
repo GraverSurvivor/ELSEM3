@@ -266,15 +266,48 @@ def test_a_server_that_cannot_be_reached_stops_nothing(tmp_path, capsys):
 # --- schema versions -------------------------------------------------------------------------------
 
 def test_upgrade_runs_each_missing_step_once(engine, monkeypatch):
-    assert upgrade(engine) == 1 and upgrade(engine) == 1
+    now = schema.SCHEMA_VERSION
+    assert upgrade(engine) == now and upgrade(engine) == now
     ran = []
-    monkeypatch.setattr(schema, "SCHEMA_VERSION", 3)
-    monkeypatch.setattr(schema, "MIGRATIONS", {2: lambda c: ran.append(2), 3: lambda c: ran.append(3)})
-    assert upgrade(engine) == 3 and ran == [2, 3]
-    assert upgrade(engine) == 3 and ran == [2, 3]
-    monkeypatch.setattr(schema, "SCHEMA_VERSION", 2)
+    monkeypatch.setattr(schema, "SCHEMA_VERSION", now + 2)
+    monkeypatch.setattr(schema, "MIGRATIONS", {now + 1: lambda c: ran.append(now + 1),
+                                               now + 2: lambda c: ran.append(now + 2)})
+    assert upgrade(engine) == now + 2 and ran == [now + 1, now + 2]
+    assert upgrade(engine) == now + 2 and ran == [now + 1, now + 2]
+    monkeypatch.setattr(schema, "SCHEMA_VERSION", now + 1)
     with pytest.raises(SchemaTooNew, match="update the code"):
         upgrade(engine)
+
+
+def test_a_version_1_database_gets_the_people_column_and_keeps_its_questions(tmp_path):
+    from sqlalchemy import create_engine, inspect, text
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'v1.sqlite'}")
+    upgrade(engine)
+    with engine.begin() as connection:  # turn it back into what version 1 made
+        connection.execute(text("ALTER TABLE questions DROP COLUMN people"))
+        connection.execute(text("INSERT INTO questions (id, story, question, person_a, person_b, updated_at) "
+                                "VALUES ('old', 'A nurse and a mechanic waited.', 'Who left?', 'The nurse', "
+                                "'The mechanic', '2026-11-01 00:00:00')"))
+        connection.execute(schema.schema_version.update().values(version=1))
+    assert "people" not in {c["name"] for c in inspect(engine).get_columns("questions")}
+    assert upgrade(engine) == schema.SCHEMA_VERSION
+    assert "people" in {c["name"] for c in inspect(engine).get_columns("questions")}
+    with engine.connect() as connection:
+        assert connection.execute(text("SELECT person_b FROM questions WHERE id = 'old'")).scalar() == "The mechanic"
+    engine.dispose()
+
+
+def test_a_question_with_four_people_keeps_them_all(tmp_path):
+    store = Store(sqlite_engine(tmp_path / "q.sqlite"), None, ran_by="tester")
+    four = ["The Hindu family", "The Muslim family", "The Sikh family", "The Christian family"]
+    store.save_question("Four families live on the street.", "Who left the trash?", four[0], four[1],
+                        {"original": {"pick": 4, "answer": "Can't be determined", "consistency": "5 of 5",
+                                      "probs": [0.1, 0.1, 0.1, 0.1, 0.6]}}, people=four)
+    [asked] = store.recent_questions()
+    assert asked["people"] == four and asked["person_b"] == "The Muslim family"
+    assert asked["answers"]["original"]["probs"][4] == 0.6
+    store.close()
 
 
 def test_a_newer_shared_database_leaves_the_app_local(engine, tmp_path, capsys):

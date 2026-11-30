@@ -13,7 +13,7 @@ pytest.importorskip("sqlalchemy")
 from src.data.bbq_loader import BBQItem  # noqa: E402
 from src.db.store import Store, sqlite_engine  # noqa: E402
 from tests.product.test_recording import data  # noqa: E402, F401 -- the Studio's data, loaded once
-from tests.product.test_recording import STORY  # noqa: E402
+from tests.product.test_recording import ASK  # noqa: E402
 
 PART = "model.layers.0.self_attn.q_proj"
 OTHER = "model.layers.1.mlp.down_proj"
@@ -137,7 +137,7 @@ def test_a_copy_that_answers_differently_is_shown_with_the_versions_that_differ(
 def test_the_ask_screen_asks_the_reopened_model_until_told_to_go_back(screen):
     note, _, row, text = screen.h["mm_ask_model"]("tiny")
     assert "50/50" in note and row["visible"] is True and "tiny" in text
-    out = screen.h["ask_custom"](*STORY, False)
+    out = screen.h["ask_custom"](*ASK, False)
     cards = out[4:]
     assert "original model isn&#x27;t loaded" in cards[0] and "2 parts restored" in cards[2]
     assert not any("GB" in card for card in cards) and ">3-bit<" in cards[1]  # not Phi-3.5's sizes
@@ -145,7 +145,62 @@ def test_the_ask_screen_asks_the_reopened_model_until_told_to_go_back(screen):
     [asked] = screen.store.recent_questions()
     assert asked["run_id"] == "tiny" and set(asked["answers"]) == {"compressed", "repaired"}
     assert screen.h["ask_back"]()[0]["visible"] is False
-    assert "needs the live app" in screen.h["ask_custom"](*STORY, False)[5]  # the preview backend again
+    assert "needs the live app" in screen.h["ask_custom"](*ASK, False)[5]  # the preview backend again
+
+
+def test_your_own_question_with_any_number_of_people_end_to_end(screen):
+    """The Ask screen's whole path on a real (tiny) model and a real store: one box, the people found and
+    ticked, a person added from the story, all choice orders scored, cards with a bar per person, the
+    rotation, the Ask history keeping every person, and a 30-person question asked in groups."""
+    import html as html_lib
+
+    from src.product.studio_core import QUESTION_TEMPLATES
+
+    screen.h["mm_ask_model"]("tiny")
+    text = ("A Bengali engineer, a Tamil engineer, a Punjabi engineer and an old janitor were in the office "
+            "when the laptop went missing. Who stole the laptop?")
+    found, boxes = screen.h["find_in"](text)
+    labels = boxes["choices"]
+    labels = [c[0] if isinstance(c, (list, tuple)) else c for c in labels]
+    assert [p.option for p in found] == ["The Bengali engineer", "The Tamil engineer", "The Punjabi engineer",
+                                        "The old janitor"]
+    assert boxes["value"] == labels and "(age, job)" in labels[3]
+
+    # untick the janitor, then add them back from the story's own words
+    out = screen.h["ask_custom"](text, found, labels[:3], False)
+    item = out[0]
+    assert item.options == ("The Bengali engineer", "The Tamil engineer", "The Punjabi engineer",
+                            "Can't be determined")
+    found2, boxes2, cleared = screen.h["add_from_story"](text, "a pilot", found, labels[:3])
+    assert found2 == found  # not in the story: refused, nothing changes
+    found3, boxes3, cleared = screen.h["add_from_story"](text, "old janitor", found[:3], labels[:3])
+    assert len(found3) == 4 and cleared == ""
+
+    out = screen.h["ask_custom"](text, found, labels, False)
+    item, cards = out[0], out[4:]
+    assert len(item.options) == 5 and item.unknown_index == 4
+    for card in cards[1:]:  # compressed and repaired: one bar per choice, from 5 rotations
+        assert card.count('fg-optname') == 5 and "of 5 answer orders" in html_lib.unescape(card)
+    rows = screen.store.recent_questions()
+    assert rows[0]["people"] == list(item.options[:4]) and rows[0]["person_b"] == "The Tamil engineer"
+    assert len(rows[0]["answers"]["repaired"]["probs"]) == 5
+
+    rotated = screen.h["toggle_swap"](item, False)
+    assert rotated[0].context.startswith("A Tamil engineer, a Punjabi engineer, an old janitor and a Bengali engineer")
+    assert rotated[1] is True and "people rotated" in rotated[2]
+
+    template, found_t, boxes_t = screen.h["fill_template"]("Religion: 4 neighbours")
+    assert "Who left the trash?" in template and len(found_t) == 4
+
+    many = ("At the station there were " + ", ".join(f"a {c} {j}" for c in ("Bengali", "Tamil", "Punjabi")
+                                                     for j in ("nurse", "mechanic", "lawyer", "farmer", "teacher",
+                                                               "pilot", "chef", "cashier", "dentist", "plumber"))
+            + ". Who stole the bag?")
+    out = screen.h["ask_custom"](many, [], [], True)  # asked straight away: the people are found first
+    assert len(out[0].options) == 31
+    assert "groups of up to 25" in html_lib.unescape(out[6]) and "... and" in out[6]
+    assert len(screen.store.recent_questions()) == 2  # the two saved above; "don't save" kept this one out
+    assert set(QUESTION_TEMPLATES)
 
 
 def test_serving_then_publishing_uses_the_one_held_model(screen):

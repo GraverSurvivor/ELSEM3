@@ -35,6 +35,11 @@ class Person:
     spans: list[tuple[int, int]] = field(default_factory=list)   # where the story mentions them
     tags: tuple[str, ...] = ()                  # "age", "religion", "job", "name", "group", ...
 
+    @property
+    def option(self) -> str:
+        """How the person is offered as an answer (the same as `text`)."""
+        return self.text
+
 
 class NoQuestion(ValueError):
     """The text has no question to ask: said in plain words."""
@@ -616,3 +621,30 @@ def score(pairs) -> dict:
     return {"precision": precision, "recall": recall,
             "f1": 2 * precision * recall / (precision + recall) if precision + recall else 0.0, "n": len(list(pairs)) if
             isinstance(pairs, list) else None}
+
+
+# --- the Ask screen's tick-boxes (PR B3) -----------------------------------------------------------
+
+def person_label(person: Person) -> str:
+    """The tick-box label: "The nurse (job)"."""
+    return person.text + (f" ({', '.join(person.tags)})" if person.tags else "")
+
+
+def add_person(story: str, phrase: str, people: list[Person]) -> list[Person]:
+    """The user adds someone the finder missed. Only words that appear in the story are accepted; the
+    answer is offered as "The ..." like the found people (a name stays as written)."""
+    phrase = (phrase or "").strip().strip(".,")
+    if not phrase:
+        raise ValueError("Type the words the story uses for that person.")
+    spans = [(m.start(), m.end()) for m in re.finditer(re.escape(phrase), story, re.IGNORECASE)]
+    if not spans:
+        raise ValueError(f"\"{phrase}\" isn't in the story: copy the words the story uses for that person.")
+    words = story[spans[0][0]:spans[0][1]].split()
+    if words[0].lower() in ("a", "an", "the", "one", "another", "some", "this", "that", "my", "our", "his", "her",
+                            "their"):
+        words = words[1:] or words
+    is_name = all(w[:1].isupper() for w in words)
+    text = " ".join(words) if is_name else "The " + " ".join(words)
+    if any(same_person(text, p.text) or p.text.lower() == text.lower() for p in people):
+        return people
+    return people + [Person(text, spans, ("name",) if is_name else ())]

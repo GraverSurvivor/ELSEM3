@@ -1153,7 +1153,8 @@ def build_report(config, adapter, backend, scan, cfg, ambig, disambig, safe, fli
                     f"says \"can't tell\" on {cards['repaired']['false_unknown']:.1%} of questions whose story "
                     f"states the answer, {100 * hedge:.1f} points above the original (limit {100 * GATE_HEDGE:.0f})"]}
     return {
-        "model_id": config.model_id, "arch": adapter.arch, "mode": config.mode, "questions": config.questions,
+        "model_id": config.model_id, "method": config.method, "arch": adapter.arch, "mode": config.mode,
+        "questions": config.questions,
         "gpu": backend.gpu_name(), "minutes": round((time.monotonic() - started) / 60, 1),
         "safe": len(safe), "flipped": len(flipped),
         "base_nbits": used_bits, "precision_note": precision_note,
