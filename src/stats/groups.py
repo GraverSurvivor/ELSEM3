@@ -75,6 +75,16 @@ def load_group_labels() -> dict[str, tuple[str, str]]:
     }
 
 
+def compute(repaired: str | None = None, min_n: int = DEFAULT_MIN_N) -> list[dict]:
+    """The per-group table from the committed reference runs (CPU, seconds): what `main` writes."""
+    from src.experiments.main_repair import main_repair
+
+    repaired = repaired or main_repair().ambig
+    load = lambda name: read_results_file(REFERENCE_DIR / name / "question_results.jsonl")
+    runs = {"baseline": load("baseline_fp16"), "hqq_3bit": load("hqq_3bit"), "hqq_repaired": load(repaired)}
+    return breakdown(load_group_labels(), runs, min_n)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--min-n", type=int, default=DEFAULT_MIN_N, help="skip groups with fewer questions")

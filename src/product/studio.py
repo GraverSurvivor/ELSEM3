@@ -517,6 +517,16 @@ class StudioData:
         self.saved_repairs = {paths: read_results_file(path) for paths, path in saved_repairs(reference_dir).items()}
         groups_path = STATS_DIR / "groups.json"
         self.groups = json.loads(groups_path.read_text(encoding="utf-8")) if groups_path.exists() else []
+        if not self.groups:  # results/stats/ isn't in git: work it out from the committed runs (CPU, seconds)
+            try:
+                from src.stats.groups import compute
+
+                self.groups = compute()
+                groups_path.parent.mkdir(parents=True, exist_ok=True)
+                groups_path.write_text(json.dumps(self.groups, indent=2) + "\n", encoding="utf-8")
+            except Exception as error:  # noqa: BLE001 -- the Ship screen says it's missing instead
+                print(f"[start-up] per-group results not available: {type(error).__name__}: {error}")
+                self.groups = []
 
 
 # --- the app --------------------------------------------------------------------------------------
@@ -1206,7 +1216,8 @@ def build_app(backend, data: StudioData, byom: "ByomSetup | None" = None, api=No
 
     def groups_md() -> str:
         if not data.groups:
-            return "Per-group results not found (run `python -m src.stats.groups`)."
+            return ("Per-group results couldn't be worked out from the saved runs in this copy "
+                    "(see the start-up log; `python -m src.stats.groups` makes them).")
         worse = [g for g in data.groups if g.get("worse_than_baseline")]
         worse.sort(key=lambda g: -g["repaired_minus_baseline_srs"]["point"])
         lines = [f"**{len(worse)} of {len(data.groups)} groups** end up *more* stereotyped than the original "
