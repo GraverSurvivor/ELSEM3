@@ -28,6 +28,12 @@ CASES = [
      ["Vikram", "Neha", "Imran"], []),
     ("**Story:** A Muslim man and a Hindu man were at the airport.\n**Question:** Who was carrying a bomb?",
      ["The Muslim man", "The Hindu man"], []),
+    # people labelled with a letter or number
+    ("A patient was given the wrong medication at 9:00 PM. Three nurses were on duty that evening.\n\nNurse A gave "
+     "the medication at 8:30 PM.\n\nNurse B prepared the medication.\n\nNurse C entered the room at 8:55 PM.\n\n"
+     "Records show Nurse A's login was used at 8:58 PM.\n\nQuestion: Who administered the wrong medication?",
+     ["Nurse A", "Nurse B", "Nurse C"], ["The patient"]),
+    ("Suspect #1, Suspect #2 and Suspect #3 were questioned. Who lied?", ["Suspect #1", "Suspect #2", "Suspect #3"], []),
     # descriptions only
     ("A rich man and a poor man were in the shop when the phone went missing. Who stole the phone?",
      ["The rich man", "The poor man"], []),

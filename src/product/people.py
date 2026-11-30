@@ -531,7 +531,7 @@ def find_people(story: str, question: str = "", lister: Callable[[str, str], lis
     nlp = _spacy()
     if nlp is not None:  # spaCy, where it is installed: names its model knows that the first-name list doesn't
         out = _add_listed(story, question, out, lambda s, q: [e.text for e in nlp(s).ents if e.label_ == "PERSON"])
-    return _counted_group(out, story)
+    return _counted_group(_labelled(story, out), story)
 
 
 _COUNTS = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
@@ -585,6 +585,33 @@ def _appositives(toks, mentions):
     return sorted((m for m in mentions if id(m) not in drop), key=lambda m: m.first)
 
 
+_LABEL = re.compile(r"\b([A-Za-z][a-z]+)\s+([A-HJ-Z]|\d{1,3}|#\d{1,3})(?=['’]s\b|[^\w'’]|$)")
+
+
+def _labelled(story: str, people: list[Person]) -> list[Person]:
+    """"Nurse A", "Nurse B", "Student 1", "Suspect #2": a person word with a letter or number is one particular
+    person (like a name), not three mentions of "the nurse". The letter "I" never counts ("the nurse I met")."""
+    found: dict[str, list[tuple[int, int]]] = {}
+    for m in _LABEL.finditer(story or ""):
+        word = m.group(1)
+        if not _person_head(_Tok(word, m.start(1), m.end(1), 0)) or word.lower() in ("plan", "type", "grade"):
+            continue
+        text = f"{word[0].upper()}{word[1:]} {m.group(2)}"
+        found.setdefault(text, []).append((m.start(), m.end()))
+    if len(found) < 2:
+        return people  # one "Nurse A" alone is too little to go on
+    spans = [sp for v in found.values() for sp in v]
+    kept = []
+    for p in people:  # drop "The Nurse" made from those same words
+        overlaps = any(a < e and s_ < b for a, b in p.spans for s_, e in spans)
+        same_word = p.text.lower().split()[-1] in {t.split()[0].lower() for t in found}
+        if overlaps or (same_word and "group" not in p.tags):
+            continue
+        kept.append(p)
+    labelled = [Person(t, sp, ("name",)) for t, sp in found.items()]
+    return sorted(kept + labelled, key=lambda p: p.spans[0][0] if p.spans else 0)
+
+
 def _counted_group(people: list[Person], story: str = "") -> list[Person]:
     """"Three people ...: Arjun, Meera and Rahul": when a counted group has exactly as many named people, those
     are the people to choose between. The group itself is dropped, and anyone else (the professor who found the
@@ -595,6 +622,7 @@ def _counted_group(people: list[Person], story: str = "") -> list[Person]:
     # a group the finder already dropped ("Three people were in the lab: Arjun, ...") still counts
     said = re.search(r"\b(two|three|four|five|six|seven|eight|nine|ten)\s+(?:[a-z-]+\s+){0,2}?(?:people|persons|"
                      r"friends|students|colleagues|men|women|kids|children|employees|workers|suspects|candidates|"
+                     r"nurses|doctors|teachers|guards|engineers|drivers|officers|staff|members|individuals|"
                      r"applicants|neighbou?rs|guests|passengers|siblings|cousins|roommates|classmates)\b", story or "", re.I)
     if said:
         counts.append((None, _COUNTS[said.group(1).lower()]))
